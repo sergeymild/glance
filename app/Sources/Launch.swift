@@ -1,0 +1,73 @@
+import Foundation
+
+struct LaunchArgs {
+  var repo: String?
+  var commit: String?
+  var file: String?
+  var appearance: String?
+
+  static let current = parse(CommandLine.arguments)
+
+  static func parse(_ args: [String]) -> LaunchArgs {
+    var result = LaunchArgs()
+    var i = 1
+    while i < args.count {
+      let next = i + 1 < args.count ? args[i + 1] : nil
+      let value = next.flatMap { $0.hasPrefix("--") ? nil : $0 }
+      switch args[i] {
+      case "--repo":
+        result.repo = value.map { ($0 as NSString).expandingTildeInPath }
+      case "--commit":
+        result.commit = value
+      case "--file":
+        result.file = value
+      case "--appearance":
+        result.appearance = value
+      default:
+        i += 1
+        continue
+      }
+      i += value == nil ? 1 : 2
+    }
+    return result
+  }
+}
+
+enum Timing {
+  static let processStart: Date = {
+    var info = kinfo_proc()
+    var size = MemoryLayout<kinfo_proc>.stride
+    var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+    guard sysctl(&mib, 4, &info, &size, nil, 0) == 0 else { return Date() }
+    let tv = info.kp_proc.p_un.__p_starttime
+    return Date(timeIntervalSince1970: Double(tv.tv_sec) + Double(tv.tv_usec) / 1_000_000)
+  }()
+
+  static func msSinceStart() -> Int {
+    Int(Date().timeIntervalSince(processStart) * 1000)
+  }
+
+  static func ms(since start: ContinuousClock.Instant) -> Int {
+    let d = ContinuousClock.now - start
+    return Int(d.components.seconds * 1000) + Int(d.components.attoseconds / 1_000_000_000_000_000)
+  }
+}
+
+private let logFile: FileHandle? = {
+  let dir = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Logs/Glance")
+  try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+  let url = dir.appending(path: "glance.log")
+  if !FileManager.default.fileExists(atPath: url.path) {
+    FileManager.default.createFile(atPath: url.path, contents: nil)
+  }
+  let handle = try? FileHandle(forWritingTo: url)
+  _ = try? handle?.seekToEnd()
+  return handle
+}()
+
+func report(_ line: String) {
+  print("glance: \(line)")
+  fflush(stdout)
+  let stamped = "\(Date().ISO8601Format()) glance: \(line)\n"
+  logFile?.write(Data(stamped.utf8))
+}

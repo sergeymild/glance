@@ -1,0 +1,16 @@
+targets:
+  Glance:
+    sources:
+      - path: Generated/glance_core.swift
+    settings:
+      base:
+        SWIFT_INCLUDE_PATHS: $(PROJECT_DIR)/Generated
+        HEADER_SEARCH_PATHS: $(PROJECT_DIR)/Generated
+        LIBRARY_SEARCH_PATHS: $(PROJECT_DIR)/../.build/cargo/aarch64-apple-darwin/release
+        OTHER_LDFLAGS:
+          - -lglance_core
+          - -framework
+          - Security
+          - -framework
+          - CoreFoundation
+          - -liconv
