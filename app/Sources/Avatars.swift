@@ -257,7 +257,6 @@ struct Avatar: View {
       .interpolation(.high)
       .frame(width: size, height: size)
       .clipShape(Circle())
-      .id(person.email)
       .task(id: person.email) {
         image = AvatarStore.shared.cached(person.email)
         guard image == nil else { return }

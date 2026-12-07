@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ContentView: View {
   let model: RepoModel
+  @State private var dropTargeted = false
 
   var body: some View {
     NavigationSplitView {
@@ -21,11 +22,39 @@ struct ContentView: View {
       DetailView(model: model)
     }
     .navigationTitle(model.name.isEmpty ? "Glance" : model.name)
-    .navigationSubtitle(model.branch ?? "")
+    .toolbar(removing: .title)
     .toolbar {
+      ToolbarItem(placement: .navigation) {
+        RepoButton(model: model)
+      }
       ToolbarItem(placement: .primaryAction) {
         Button("Open Repository", systemImage: "folder") { model.showOpenPanel() }
       }
+    }
+    .overlay(alignment: .bottom) {
+      if let notice = model.notice {
+        Text(notice)
+          .padding(.horizontal, 16)
+          .padding(.vertical, 10)
+          .glassEffect(.regular, in: .capsule)
+          .padding(.bottom, 24)
+          .transition(.opacity)
+          .accessibilityIdentifier("repos.notice")
+      }
+    }
+    .animation(.default, value: model.notice)
+    .overlay {
+      if dropTargeted {
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+          .strokeBorder(Color.accentColor, lineWidth: 3)
+          .padding(4)
+          .allowsHitTesting(false)
+      }
+    }
+    .dropDestination(for: URL.self) { urls, _ in
+      model.drop(urls)
+    } isTargeted: { targeted in
+      dropTargeted = targeted
     }
     .background(WindowReader())
   }
@@ -52,6 +81,14 @@ private struct DetailView: View {
       }
     } else if let error = model.errorText {
       ContentUnavailableView("Can't Open Repository", systemImage: "exclamationmark.triangle", description: Text(error))
+    } else if model.repo == nil, let missing = model.missingPath {
+      ContentUnavailableView {
+        Label("Repository Not Found", systemImage: "questionmark.folder")
+      } description: {
+        Text("\(RepositoryList.shorten(missing)) can't be found. It may have been moved or deleted.")
+      } actions: {
+        Button("Choose Repository…") { model.showPicker() }
+      }
     } else if let error = model.detailError {
       ContentUnavailableView("Can't Load Commit", systemImage: "exclamationmark.triangle", description: Text(error))
     } else if model.repo != nil && model.commits.isEmpty {
@@ -81,7 +118,8 @@ private struct ColumnSplit<Leading: View, Trailing: View>: View {
   @ViewBuilder let leading: Leading
   @ViewBuilder let trailing: Trailing
   @State private var width: CGFloat
-  @State private var dragStart: CGFloat?
+  @State private var cursorPushed = false
+  @GestureState private var dragStart: CGFloat?
 
   init(
     key: String,
@@ -117,17 +155,19 @@ private struct ColumnSplit<Leading: View, Trailing: View>: View {
               }
               .gesture(
                 DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                  .onChanged { value in
-                    let start = dragStart ?? shown
-                    if dragStart == nil {
-                      NSCursor.resizeLeftRight.push()
+                  .updating($dragStart) { _, start, _ in
+                    if start == nil {
+                      start = shown
                     }
-                    dragStart = start
-                    width = clamp(start + value.translation.width, total: proxy.size.width)
+                  }
+                  .onChanged { value in
+                    if !cursorPushed {
+                      NSCursor.resizeLeftRight.push()
+                      cursorPushed = true
+                    }
+                    width = clamp((dragStart ?? shown) + value.translation.width, total: proxy.size.width)
                   }
                   .onEnded { _ in
-                    NSCursor.pop()
-                    dragStart = nil
                     UserDefaults.standard.set(Double(width), forKey: key)
                   }
               )
@@ -138,6 +178,20 @@ private struct ColumnSplit<Leading: View, Trailing: View>: View {
           .frame(maxWidth: .infinity)
       }
     }
+    .onChange(of: dragStart == nil) { _, idle in
+      if idle {
+        popCursor()
+      }
+    }
+    .onDisappear {
+      popCursor()
+    }
+  }
+
+  private func popCursor() {
+    guard cursorPushed else { return }
+    NSCursor.pop()
+    cursorPushed = false
   }
 
   private func clamp(_ value: CGFloat, total: CGFloat) -> CGFloat {

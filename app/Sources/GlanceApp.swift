@@ -16,6 +16,10 @@ struct GlanceApp: App {
       CommandGroup(replacing: .newItem) {
         Button("Open…") { model.showOpenPanel() }
           .keyboardShortcut("o")
+        Button("Switch Repository…") { model.togglePicker() }
+          .keyboardShortcut("t")
+        Divider()
+        Button("Import from GitHub Desktop") { model.importFromDesktop() }
       }
     }
   }
@@ -24,6 +28,7 @@ struct GlanceApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
   func applicationWillFinishLaunching(_ notification: Notification) {
     _ = Timing.processStart
+    NSWindow.allowsAutomaticWindowTabbing = false
     switch LaunchArgs.current.appearance {
     case "dark":
       NSApp.appearance = NSAppearance(named: .darkAqua)

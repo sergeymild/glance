@@ -5,6 +5,11 @@ struct LaunchArgs {
   var commit: String?
   var file: String?
   var appearance: String?
+  var supportDir: String?
+  var desktopSupportDir: String?
+  var repoSearch: String?
+  var switchRepo: String?
+  var showRepoPicker = false
 
   static let current = parse(CommandLine.arguments)
 
@@ -23,6 +28,18 @@ struct LaunchArgs {
         result.file = value
       case "--appearance":
         result.appearance = value
+      case "--support-dir":
+        result.supportDir = value.map { ($0 as NSString).expandingTildeInPath }
+      case "--desktop-support-dir":
+        result.desktopSupportDir = value.map { ($0 as NSString).expandingTildeInPath }
+      case "--switch-repo":
+        result.switchRepo = value.map { ($0 as NSString).expandingTildeInPath }
+      case "--repo-search":
+        result.repoSearch = value
+      case "--show-repo-picker":
+        result.showRepoPicker = true
+        i += 1
+        continue
       default:
         i += 1
         continue

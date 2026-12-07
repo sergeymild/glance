@@ -122,6 +122,15 @@ enum DiffMetrics {
     }
   }
 
+  static let noNewlineAttributes: [NSAttributedString.Key: Any] = [
+    .font: NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask),
+    .foregroundColor: Palette.noNewlineText,
+  ]
+
+  static let noNewlineLabel = " No newline at end of file" as NSString
+
+  static let noNewlineWidth = ceil(4 + 16 + noNewlineLabel.size(withAttributes: noNewlineAttributes).width)
+
   static let paragraph: NSParagraphStyle = {
     let style = NSMutableParagraphStyle()
     style.lineBreakMode = .byClipping
@@ -172,7 +181,12 @@ private struct DiffTableView: NSViewRepresentable {
     guard c.document?.id != document.id, let table = c.table, let column = table.tableColumns.first else { return }
     c.document = document
     c.cache.removeAll()
-    let width = DiffMetrics.width(document)
+    var width = DiffMetrics.width(document)
+    for (index, row) in document.rows.enumerated() {
+      guard case .line(let line) = row, line.noNewline else { continue }
+      let text = c.text(index, row)
+      width = max(width, ceil(DiffMetrics.textX(document.digits) + text.width + DiffMetrics.noNewlineWidth + 10))
+    }
     column.minWidth = width
     column.width = max(width, nsView.contentSize.width)
     table.reloadData()
@@ -210,7 +224,7 @@ private struct DiffTableView: NSViewRepresentable {
       false
     }
 
-    private func text(_ index: Int, _ row: DiffDocument.Row) -> DiffText {
+    func text(_ index: Int, _ row: DiffDocument.Row) -> DiffText {
       if let cached = cache[index] {
         return cached
       }
@@ -225,12 +239,14 @@ private struct DiffTableView: NSViewRepresentable {
 private struct DiffText {
   let string: NSAttributedString
   let tabs: Bool
+  let width: CGFloat
 
   init(_ row: DiffDocument.Row) {
     switch row {
     case .hunk(let header, _):
       string = Self.make(header, color: Palette.hunkText)
       tabs = header.contains("\t")
+      width = 0
     case .line(let line):
       let color = line.kind == .removed ? Palette.removedText : Palette.diffText
       let s = Self.make(line.text, color: color)
@@ -249,6 +265,7 @@ private struct DiffText {
       }
       string = s
       tabs = line.text.contains("\t")
+      width = line.noNewline ? ceil(s.size().width) : 0
     }
   }
 
@@ -349,19 +366,15 @@ private final class DiffLineView: NSView {
       }
       drawText(x: textX, y: y, dirtyRect: dirtyRect)
       if line.noNewline {
-        drawNoNewline(line, x: textX, y: y)
+        drawNoNewline(x: textX + (text?.width ?? 0), y: y)
       }
     }
   }
 
-  private func drawNoNewline(_ line: DiffLine, x: CGFloat, y: CGFloat) {
-    let left = x + CGFloat(DiffDocument.columns(of: line) - DiffDocument.noNewlineColumns) * DiffMetrics.charWidth + 4
+  private func drawNoNewline(x: CGFloat, y: CGFloat) {
+    let left = x + 4
     OcticonRenderer.draw(.noNewline, in: NSRect(x: left, y: floor((bounds.height - 8) / 2) - 0.5, width: 16, height: 16), color: Palette.noNewlineIcon)
-    let attrs: [NSAttributedString.Key: Any] = [
-      .font: NSFontManager.shared.convert(DiffMetrics.font, toHaveTrait: .italicFontMask),
-      .foregroundColor: Palette.noNewlineText,
-    ]
-    (" No newline at end of file" as NSString).draw(at: NSPoint(x: left + 16, y: y), withAttributes: attrs)
+    DiffMetrics.noNewlineLabel.draw(at: NSPoint(x: left + 16, y: y), withAttributes: DiffMetrics.noNewlineAttributes)
   }
 
   private func drawNumber(_ n: UInt32, right: CGFloat, y: CGFloat) {

@@ -1,13 +1,25 @@
 import AppKit
+import CryptoKit
 import Foundation
 
 private let pageSize: UInt32 = 200
 private let lastRepoKey = "lastRepo"
+@MainActor private let defaults = LaunchArgs.current.supportDir.map(defaultsSuite) ?? .standard
+
+private func defaultsSuite(_ dir: String) -> UserDefaults {
+  let hash = SHA256.hash(data: Data(dir.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+  return UserDefaults(suiteName: "org.golishnikov.glance.test.\(hash)") ?? .standard
+}
 
 @MainActor
 @Observable
 final class RepoModel {
+  let repositories = RepositoryList()
+  var pickerShown = false
   private(set) var repo: Repo?
+  private(set) var path: String?
+  private(set) var missingPath: String?
+  private(set) var notice: String?
   private(set) var name = ""
   private(set) var branch: String?
   private(set) var commits: [CommitSummary] = []
@@ -27,6 +39,9 @@ final class RepoModel {
   @ObservationIgnored private var reachedEnd = false
   @ObservationIgnored private var firstCommitsReported = false
   @ObservationIgnored private var commitOpenStart: ContinuousClock.Instant?
+  @ObservationIgnored private var pickerOpenStart: ContinuousClock.Instant?
+  @ObservationIgnored private var switchStart: ContinuousClock.Instant?
+  @ObservationIgnored private var noticeTask: Task<Void, Never>?
   @ObservationIgnored private var openTask: Task<Void, Never>?
   @ObservationIgnored private var pageTask: Task<Void, Never>?
   @ObservationIgnored private var detailTask: Task<Void, Never>?
@@ -42,15 +57,89 @@ final class RepoModel {
     guard !started else { return }
     started = true
     let args = LaunchArgs.current
+    Task {
+      await repositories.load()
+    }
     if let path = args.repo {
       open(path: path, commit: args.commit, file: args.file)
-      return
+    } else if let path = defaults.string(forKey: lastRepoKey) {
+      if FileManager.default.fileExists(atPath: path) {
+        open(path: path)
+      } else {
+        missingPath = path
+        showPicker()
+      }
+    } else {
+      showPicker()
     }
-    if let path = UserDefaults.standard.string(forKey: lastRepoKey), FileManager.default.fileExists(atPath: path) {
-      open(path: path)
-      return
+    if args.showRepoPicker {
+      showPicker()
     }
-    showOpenPanel()
+  }
+
+  func showPicker() {
+    guard !pickerShown else { return }
+    pickerOpenStart = .now
+    pickerShown = true
+    Task {
+      await repositories.refresh()
+    }
+  }
+
+  func togglePicker() {
+    if pickerShown {
+      pickerShown = false
+    } else {
+      showPicker()
+    }
+  }
+
+  func pickerAppeared() {
+    guard let start = pickerOpenStart else { return }
+    pickerOpenStart = nil
+    report("repo-picker-open-ms=\(Timing.ms(since: start))")
+  }
+
+  func switchTo(_ item: RepositoryItem) {
+    guard !item.missing else { return }
+    pickerShown = false
+    guard item.path != path || repo == nil else { return }
+    open(path: item.path, started: .now)
+  }
+
+  func addFromPicker() {
+    pickerShown = false
+    Task {
+      showOpenPanel()
+    }
+  }
+
+  func drop(_ urls: [URL]) -> Bool {
+    guard let url = urls.first(where: \.hasDirectoryPath) ?? urls.first else { return false }
+    var isDir: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else {
+      show(notice: "Drop a folder with a git repository")
+      return false
+    }
+    open(path: url.path, started: .now)
+    return true
+  }
+
+  func importFromDesktop() {
+    Task {
+      let count = await repositories.importFromDesktop()
+      show(notice: count == 0 ? "No new repositories in GitHub Desktop" : "Imported \(count) from GitHub Desktop")
+    }
+  }
+
+  func show(notice text: String) {
+    noticeTask?.cancel()
+    notice = text
+    noticeTask = Task {
+      try? await Task.sleep(for: .seconds(4))
+      guard !Task.isCancelled else { return }
+      notice = nil
+    }
   }
 
   func showOpenPanel() {
@@ -63,13 +152,48 @@ final class RepoModel {
     open(path: url.path)
   }
 
-  func open(path: String, commit: String? = nil, file: String? = nil) {
+  func open(path: String, commit: String? = nil, file: String? = nil, started: ContinuousClock.Instant? = nil) {
+    let path = RepositoryList.normalize(path)
     openTask?.cancel()
+    openTask = Task {
+      let result = await Task.detached {
+        Result {
+          let repo = try Repo.open(path: path)
+          return (repo, repo.name(), try repo.head(), try repo.log(skip: 0, limit: pageSize))
+        }
+      }.value
+      guard !Task.isCancelled else { return }
+      switch result {
+      case .success(let (repo, name, head, page)):
+        reset()
+        self.repo = repo
+        self.path = path
+        self.name = name
+        missingPath = nil
+        branch = head.branch ?? String(head.sha.prefix(9))
+        append(page)
+        switchStart = started
+        defaults.set(path, forKey: lastRepoKey)
+        repositories.add(path)
+        selectCommit(commit ?? page.first?.id, file: file)
+      case .failure(let error):
+        if repo == nil {
+          reset()
+          errorText = describe(error)
+        } else {
+          show(notice: "“\((path as NSString).lastPathComponent)” isn't a git repository")
+        }
+      }
+    }
+  }
+
+  private func reset() {
     pageTask?.cancel()
     detailTask?.cancel()
     statsTask?.cancel()
     diffTask?.cancel()
     repo = nil
+    path = nil
     name = ""
     branch = nil
     commits = []
@@ -85,32 +209,22 @@ final class RepoModel {
     reachedEnd = false
     pageFailed = false
     loadingPage = false
-    openTask = Task {
-      let result = await Task.detached {
-        Result {
-          let repo = try Repo.open(path: path)
-          return (repo, repo.name(), try repo.head(), try repo.log(skip: 0, limit: pageSize))
-        }
-      }.value
-      guard !Task.isCancelled else { return }
-      switch result {
-      case .success(let (repo, name, head, page)):
-        self.repo = repo
-        self.name = name
-        branch = head.branch ?? String(head.sha.prefix(9))
-        append(page)
-        UserDefaults.standard.set(path, forKey: lastRepoKey)
-        selectCommit(commit ?? page.first?.id, file: file)
-      case .failure(let error):
-        errorText = describe(error)
-      }
-    }
   }
 
   func commitsShown() {
+    if let start = switchStart {
+      switchStart = nil
+      report("repo-switch-ms=\(Timing.ms(since: start))")
+    }
     guard !firstCommitsReported else { return }
     firstCommitsReported = true
     report("first-commits-ms=\(Timing.msSinceStart())")
+    if let next = LaunchArgs.current.switchRepo {
+      Task {
+        try? await Task.sleep(for: .seconds(1))
+        open(path: next, started: .now)
+      }
+    }
   }
 
   func loadMore() {

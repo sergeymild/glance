@@ -24,6 +24,16 @@ pub fn build_file_diff(
     old: &[u8],
     new: &[u8],
 ) -> FileDiff {
+    build_file_diff_at(path, old_path, old, new, Instant::now())
+}
+
+fn build_file_diff_at(
+    path: String,
+    old_path: Option<String>,
+    old: &[u8],
+    new: &[u8],
+    start: Instant,
+) -> FileDiff {
     if is_binary(old) || is_binary(new) {
         return FileDiff {
             path,
@@ -44,7 +54,7 @@ pub fn build_file_diff(
         &new_lines,
         Some(Instant::now() + LINE_DEADLINE),
     );
-    let word_budget = Instant::now() + WORD_BUDGET;
+    let word_budget = start + WORD_BUDGET;
     let mut hunks = Vec::new();
     for group in group_diff_ops(ops, CONTEXT) {
         let (Some(first), Some(last)) = (group.first(), group.last()) else {
@@ -86,7 +96,7 @@ pub fn build_file_diff(
                 });
             }
         }
-        add_highlights(&mut lines, word_budget);
+        add_highlights(&mut lines, word_budget, Instant::now);
         let old_len = old_to - old_from;
         let new_len = new_to - new_from;
         let old_start = if old_len == 0 { old_from } else { old_from + 1 };
@@ -147,7 +157,11 @@ fn function_context(old_lines: &[&str], before: usize) -> Option<String> {
     Some(text.to_string())
 }
 
-fn add_highlights(lines: &mut [DiffLine], budget: Instant) {
+fn add_highlights(
+    lines: &mut [DiffLine],
+    budget: Instant,
+    mut now: impl FnMut() -> Instant,
+) {
     let mut i = 0;
     while i < lines.len() {
         if lines[i].kind != LineKind::Removed {
@@ -164,7 +178,7 @@ fn add_highlights(lines: &mut [DiffLine], budget: Instant) {
         }
         let pairs = (added_start - removed_start).min(i - added_start);
         for k in 0..pairs {
-            if Instant::now() >= budget {
+            if now() >= budget {
                 return;
             }
             let (old_ranges, new_ranges) = word_ranges(
@@ -290,14 +304,68 @@ mod tests {
     #[test]
     fn expired_deadline_leaves_no_highlights() {
         let mut lines = pair();
-        add_highlights(&mut lines, Instant::now() - Duration::from_millis(1));
+        add_highlights(
+            &mut lines,
+            Instant::now() - Duration::from_millis(1),
+            Instant::now,
+        );
         assert!(lines.iter().all(|l| l.highlights.is_empty()));
     }
 
     #[test]
     fn generous_deadline_adds_highlights() {
         let mut lines = pair();
-        add_highlights(&mut lines, Instant::now() + Duration::from_secs(60));
+        add_highlights(
+            &mut lines,
+            Instant::now() + Duration::from_secs(60),
+            Instant::now,
+        );
         assert!(lines.iter().all(|l| !l.highlights.is_empty()));
+    }
+
+    #[test]
+    fn deadline_expiring_mid_block_keeps_earlier_pairs_only() {
+        let line = |kind, text: &str| DiffLine {
+            kind,
+            old_no: None,
+            new_no: None,
+            text: text.to_string(),
+            highlights: Vec::new(),
+            no_newline: false,
+        };
+        let mut lines = vec![
+            line(LineKind::Removed, "let a = first_name;"),
+            line(LineKind::Removed, "let b = first_name;"),
+            line(LineKind::Removed, "let c = first_name;"),
+            line(LineKind::Added, "let a = second_name;"),
+            line(LineKind::Added, "let b = second_name;"),
+            line(LineKind::Added, "let c = second_name;"),
+        ];
+        let start = Instant::now();
+        let budget = start + Duration::from_millis(100);
+        let mut calls = 0;
+        add_highlights(&mut lines, budget, || {
+            calls += 1;
+            if calls < 2 {
+                start
+            } else {
+                budget
+            }
+        });
+        let marked: Vec<bool> = lines.iter().map(|l| !l.highlights.is_empty()).collect();
+        assert_eq!(marked, [true, false, false, true, false, false]);
+    }
+
+    #[test]
+    fn file_diff_uses_word_budget() {
+        let old = b"let value = first_name;\n";
+        let new = b"let value = second_name;\n";
+        let highlighted = |start: Instant| {
+            let diff = build_file_diff_at("f".into(), None, old, new, start);
+            diff.hunks[0].lines.iter().all(|l| !l.highlights.is_empty())
+        };
+        let now = Instant::now();
+        assert!(highlighted(now));
+        assert!(!highlighted(now - WORD_BUDGET - Duration::from_millis(1)));
     }
 }

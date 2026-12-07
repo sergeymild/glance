@@ -14,6 +14,7 @@ path = "src/bin/uniffi-bindgen.rs"
 [dependencies]
 gix = { version = "0.91", default-features = false, features = ["blob-diff", "revision", "sha1", "max-performance"] }
 similar = "3"
+snap = "1"
 thiserror = "2"
 uniffi = { version = "0.33", features = ["cli"] }
 

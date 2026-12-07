@@ -75,6 +75,7 @@ struct CommitSummaryView: View {
   @ViewBuilder
   private var meta: some View {
     Avatar(person: Person(name: detail.authorName, email: detail.authorEmail), size: 16)
+      .id(detail.authorEmail)
     Text(detail.authorName)
       .lineLimit(1)
     Image(systemName: "circle.and.line.horizontal")
