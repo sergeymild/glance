@@ -14,7 +14,7 @@ The core is written in Rust (gix for reads, the system `git` for checkout, fetch
 
 - Fast. Startup, opening a repository and showing its changes are measured and held to budgets (see [Performance budgets](#performance-budgets)). Large repositories with thousands of changed files stay responsive.
 - Native. Real macOS controls, a Liquid Glass toolbar, system appearance, no web view.
-- Small. The app is about 50 MB on disk, not the roughly 1 GB an Electron app takes, and it keeps memory low.
+- Small. The app is about 50 MB on disk, against 1.1 GB for GitHub Desktop, and it uses about a third of the memory.
 - Live. The Changes tab follows the working copy through FSEvents; no manual refresh needed.
 
 ## Features
@@ -34,7 +34,7 @@ The core is written in Rust (gix for reads, the system `git` for checkout, fetch
 
 ### Performance
 
-Measured on an Apple M5 Max, macOS 27.2, Glance 0.1.0 against GitHub Desktop 3.7.2 (official arm64 build, fresh profile). Warm runs, median of 7. Two repositories: a generated one with 5,000 commits and 4,001 changed files, and a clone of [git/git](https://github.com/git/git) (83,252 commits) with 50 edited files. Times are counted from process start; Desktop was timed through its DevTools protocol by polling the rendered DOM, Glance from its own log.
+Measured on an Apple M5 Max, macOS 27.2.1, Glance 0.1.0 against GitHub Desktop 3.7.2 (official arm64 build, fresh profile). Warm runs: timings are medians of 7 launches (14 for History), memory and CPU medians of 3. Two repositories: a generated one with 5,000 commits and 4,001 changed files, and a clone of [git/git](https://github.com/git/git) (83,252 commits) with 50 edited files. Times are counted from process start; Desktop was timed through its DevTools protocol by polling the rendered DOM, Glance from its own log. For "select a commit", Glance was launched straight onto the commit (no click), Desktop got a synthetic click in its DOM; Desktop also ran its usual background fetch and had the DevTools port open during the runs.
 
 | | Glance | GitHub Desktop |
 |---|---|---|
@@ -46,7 +46,7 @@ Measured on an Apple M5 Max, macOS 27.2, Glance 0.1.0 against GitHub Desktop 3.7
 | Memory footprint | 73–120 MB | 213–269 MB |
 | CPU when idle in the background | 0.1 % | 0.6–0.9 % |
 | App size | 50 MB | 1.1 GB |
-| Download | 14 MB DMG | 530 MB zip |
+| Download | 14 MB DMG | 556 MB zip |
 
 Desktop prefetches history while it shows Changes, so switching to its History tab after launch is fast (20–80 ms); the row above counts until the commits are first on screen. It does much more than Glance (committing, pull requests, Copilot), so this compares the common path: opening a repository and reading changes and history.
 
@@ -54,7 +54,9 @@ Desktop prefetches history while it shows Changes, so switching to its History t
 
 | | Glance | GitHub Desktop |
 |---|---|---|
-| Changes (working copy vs HEAD), live | ✓ | ✓ |
+| Changes (working copy vs HEAD) | ✓ | ✓ |
+| Changes list updates | as files change (FSEvents) | when the window gets focus |
+| Open a repository from other tools | `glance://` link | `github` CLI |
 | History and commit diffs | ✓ | ✓ |
 | Syntax highlighting in diffs | ✓ | ✓ |
 | Context expansion in diffs | ✓ | ✓ |
@@ -95,7 +97,7 @@ Use the command line or another client for these.
 1. Download `Glance-<version>.dmg` from [GitHub Releases](../../releases).
 2. Open it and drag Glance to Applications.
 
-Glance is not notarized. On first launch macOS says it cannot verify the developer. Open System Settings, Privacy & Security, scroll to the message about Glance and click "Open Anyway". Or remove the quarantine flag:
+Glance is not notarized. On first launch macOS says "Apple could not verify “Glance” is free of malware" and offers only Done or Move to Trash: click Done, then open System Settings, Privacy & Security, scroll to the message about Glance and click "Open Anyway". Or remove the quarantine flag:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/Glance.app

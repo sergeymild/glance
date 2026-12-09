@@ -25,6 +25,7 @@ fi
 
 app="$root/.build/xcode/Build/Products/Release/Glance.app"
 if $build; then
+  export RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$(cd "$HOME" && pwd -P)=~"
   app="$(bash "$root/script/build-app.sh" | tee /dev/stderr | tail -n 1)"
 fi
 if [ ! -d "$app" ]; then
@@ -37,7 +38,7 @@ staging="$(mktemp -d "$root/.build/dmg.XXXXXX")"
 trap 'rm -rf "${staging:?}"' EXIT
 
 ditto "$app" "$staging/Glance.app"
-codesign --force --deep -s - "$staging/Glance.app"
+codesign --force -s - "$staging/Glance.app"
 codesign --verify --deep --strict "$staging/Glance.app"
 ln -s /Applications "$staging/Applications"
 
