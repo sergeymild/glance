@@ -3,13 +3,13 @@ import Foundation
 struct RepositoryEntry: Codable, Sendable {
   var path: String
   var addedAt: Date
+  var parent: String?
 }
 
 struct RepositoryItem: Identifiable, Equatable {
   let path: String
   let name: String
   let shortPath: String
-  let missing: Bool
 
   var id: String {
     path
@@ -27,8 +27,6 @@ final class RepositoryList {
   private(set) var loaded = false
 
   @ObservationIgnored private var entries: [RepositoryEntry] = []
-  @ObservationIgnored private var missing: Set<String> = []
-  @ObservationIgnored private var worktreeParents: [String: String] = [:]
   @ObservationIgnored private var saveTask: Task<Void, Never>?
   @ObservationIgnored private var generation = 0
   @ObservationIgnored private let file: URL
@@ -73,32 +71,43 @@ final class RepositoryList {
   func refresh() async {
     generation += 1
     let token = generation
-    let paths = entries.map(\.path)
+    let known = entries.map(\.path)
     let (gone, parents) = await Task.detached {
-      let gone = Set(paths.filter { !FileManager.default.fileExists(atPath: $0) })
-      let parents = paths.reduce(into: [String: String]()) { result, path in
-        result[path] = Self.worktreeParent(of: path)
+      let gone = Set(known.filter(Self.isGone))
+      let parents = known.reduce(into: [String: String]()) { result, path in
+        guard !gone.contains(path), let parent = Self.worktreeParent(of: path), !Self.isGone(parent) else { return }
+        result[path] = parent
       }
       return (gone, parents)
     }.value
     guard token == generation else { return }
-    let next = gone.intersection(entries.map(\.path))
+    let checked = Set(known)
+    var updated = false
+    if !gone.isEmpty {
+      report("repositories: removed missing \(gone.sorted().joined(separator: ", "))")
+      entries.removeAll { gone.contains($0.path) }
+      updated = true
+    }
+    for index in entries.indices where checked.contains(entries[index].path) {
+      let parent = parents[entries[index].path]
+      if entries[index].parent != parent {
+        entries[index].parent = parent
+        updated = true
+      }
+    }
     let orphans = Set(parents.values).filter { !contains($0) }
     for parent in orphans.sorted() {
       entries.append(RepositoryEntry(path: parent, addedAt: .now))
     }
-    if !orphans.isEmpty {
+    if updated || !orphans.isEmpty {
       save()
     }
-    guard next != missing || parents != worktreeParents || !orphans.isEmpty || !itemsCurrent else { return }
-    missing = next
-    worktreeParents = parents
+    guard updated || !orphans.isEmpty || !itemsCurrent else { return }
     rebuild()
   }
 
   func add(_ path: String) {
     let path = Self.normalize(path)
-    missing.remove(path)
     guard !contains(path) else {
       rebuild()
       return
@@ -111,7 +120,8 @@ final class RepositoryList {
   }
 
   func remove(_ path: String) {
-    entries.removeAll { $0.path == path }
+    generation += 1
+    entries.removeAll { $0.path == path || $0.parent == path }
     rebuild()
     save()
   }
@@ -131,8 +141,17 @@ final class RepositoryList {
     entries.contains { $0.path == path }
   }
 
+  func parent(of path: String) -> String? {
+    entries.first { $0.path == path }?.parent
+  }
+
   private var itemsCurrent: Bool {
-    items.count == entries.count - worktreeParents.count
+    items.count == entries.filter { $0.parent == nil }.count
+  }
+
+  nonisolated static func isGone(_ path: String) -> Bool {
+    var info = stat()
+    return lstat(path, &info) != 0 && errno == ENOENT
   }
 
   nonisolated static func worktreeParent(of path: String) -> String? {
@@ -152,13 +171,12 @@ final class RepositoryList {
 
   private func rebuild() {
     let next = entries
-      .filter { worktreeParents[$0.path] == nil }
+      .filter { $0.parent == nil }
       .map { entry in
         RepositoryItem(
           path: entry.path,
           name: (entry.path as NSString).lastPathComponent,
-          shortPath: Self.shorten(entry.path),
-          missing: missing.contains(entry.path)
+          shortPath: Self.shorten(entry.path)
         )
       }
       .sorted { a, b in

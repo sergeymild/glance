@@ -1,16 +1,16 @@
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use gix::objs::tree::EntryMode;
 use gix::ObjectId;
 
 use crate::diff::{build_file_diff, too_large_diff, MAX_DIFF_BYTES};
+use crate::env::git_command;
 use crate::error::{err, fail, CoreError};
 use crate::models::*;
 use crate::repo::{blob_bytes, blob_size, Repo};
 
 fn git(workdir: &Path, args: &[&str]) -> Result<Vec<u8>, CoreError> {
-    let output = Command::new("git")
+    let output = git_command()
         .args(args)
         .current_dir(workdir)
         .env("GIT_OPTIONAL_LOCKS", "0")

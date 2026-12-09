@@ -5,7 +5,7 @@ options:
     macOS: "26.0"
   createIntermediateGroups: true
 include:
-  - path: core-${GLANCE_CORE}.yml
+  - path: core-generated.yml
 settings:
   base:
     SWIFT_VERSION: "6.0"

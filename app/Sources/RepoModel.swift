@@ -24,7 +24,6 @@ final class RepoModel {
   private(set) var historyFilter: StatusFilter = []
   private(set) var repo: Repo?
   private(set) var path: String?
-  private(set) var missingPath: String?
   private(set) var notice: String?
   private(set) var name = ""
   private(set) var branch: String?
@@ -41,6 +40,7 @@ final class RepoModel {
   private(set) var pageFailed = false
 
   @ObservationIgnored private var started = false
+  @ObservationIgnored private var headSha: String?
   @ObservationIgnored private var tabs: [String: RepoTab] = [:]
   @ObservationIgnored private var historyFilters: [String: StatusFilter] = [:]
   @ObservationIgnored private var changesFilters: [String: StatusFilter] = [:]
@@ -78,6 +78,7 @@ final class RepoModel {
     }
     changes.onFilesChanged = { [weak self] in
       self?.git.refresh()
+      self?.refreshHead()
     }
     Task {
       await repositories.load()
@@ -91,10 +92,10 @@ final class RepoModel {
       changesFilters[key] = args.filter
       open(path: path, commit: args.commit, file: args.file)
     } else if let path = defaults.string(forKey: lastRepoKey) {
-      if FileManager.default.fileExists(atPath: path) {
+      if !RepositoryList.isGone(path) {
         open(path: path)
       } else {
-        missingPath = path
+        defaults.removeObject(forKey: lastRepoKey)
         showPicker()
       }
     } else {
@@ -114,12 +115,24 @@ final class RepoModel {
       return
     }
     start()
-    let path = Self.repositoryRoot(of: RepositoryList.normalize(raw))
-    if let tab = items.first(where: { $0.name == "tab" })?.value.flatMap(RepoTab.init(rawValue:)) {
-      tabs[path] = tab
-      if path == self.path {
+    let given = RepositoryList.normalize(raw)
+    guard FileManager.default.fileExists(atPath: given) else {
+      report("url: missing \(given)")
+      show(notice: "“\((given as NSString).lastPathComponent)” doesn't exist")
+      return
+    }
+    let path = Self.repositoryRoot(of: given)
+    let tab = items.first(where: { $0.name == "tab" })?.value.flatMap(RepoTab.init(rawValue:))
+    if path == self.path, repo != nil {
+      report("url: refresh \(path)")
+      if let tab {
         selectTab(tab)
       }
+      refresh()
+      return
+    }
+    if let tab {
+      tabs[path] = tab
     }
     report("url: open \(path)")
     open(path: path, started: .now)
@@ -160,7 +173,6 @@ final class RepoModel {
   }
 
   func switchTo(_ item: RepositoryItem) {
-    guard !item.missing else { return }
     pickerShown = false
     guard item.path != path || repo == nil else { return }
     open(path: item.path, started: .now)
@@ -236,14 +248,22 @@ final class RepoModel {
         changes.attach(repo, filter: changesFilters[path] ?? [], started: begin)
         git.attach(repo, keep: keep)
         modules.attach(path)
-        missingPath = nil
         branch = head.branch ?? String(head.sha.prefix(9))
+        headSha = head.sha
         append(page)
         switchStart = started
         defaults.set(path, forKey: lastRepoKey)
         repositories.add(path)
         selectCommit(commit ?? page.first?.id, file: file)
       case .failure(let error):
+        if RepositoryList.isGone(path) {
+          report("open: removed missing \(path)")
+          repositories.remove(path)
+          if repo == nil {
+            showPicker()
+          }
+          return
+        }
         if repo == nil {
           reset()
           modules.attach(nil)
@@ -324,6 +344,17 @@ final class RepoModel {
     show(notice: "Copied \(path)")
   }
 
+  private func refreshHead() {
+    guard let repo else { return }
+    Task {
+      let head = try? await Task.detached { try repo.head() }.value
+      guard let head, self.repo === repo else { return }
+      branch = head.branch ?? String(head.sha.prefix(9))
+      guard head.sha != headSha else { return }
+      refreshHistory()
+    }
+  }
+
   private func refreshHistory() {
     guard let repo else { return }
     Task {
@@ -332,6 +363,7 @@ final class RepoModel {
       }.value
       guard let (head, page) = result, self.repo === repo else { return }
       branch = head.branch ?? String(head.sha.prefix(9))
+      headSha = head.sha
       guard page.map(\.id) != commits.prefix(page.count).map(\.id) else { return }
       pageTask?.cancel()
       loadingPage = false
@@ -347,6 +379,7 @@ final class RepoModel {
   func refreshOnFocus() {
     changes.refreshOnFocus()
     git.refresh()
+    refreshHead()
   }
 
   private func reload() {
@@ -367,6 +400,7 @@ final class RepoModel {
     branch = nil
     commits = []
     authors = [:]
+    headSha = nil
     detail = nil
     detailError = nil
     stats = nil

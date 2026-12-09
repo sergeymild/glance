@@ -25,14 +25,11 @@ struct RepoButton: View {
     if !model.name.isEmpty {
       return model.name
     }
-    if let missing = model.missingPath {
-      return (missing as NSString).lastPathComponent
-    }
     return "No Repository"
   }
 
   private var caption: String {
-    model.repo == nil && model.missingPath != nil ? "Missing Repository" : "Current Repository"
+    "Current Repository"
   }
 }
 
@@ -88,10 +85,10 @@ private struct RepoPicker: View {
         ScrollView {
           LazyVStack(spacing: 0) {
             ForEach(items) { item in
-              RepoRow(item: item, current: item.path == model.path, highlighted: item.path == active)
+              RepoRow(item: item, current: item.path == currentPath, highlighted: item.path == active)
                 .frame(height: Self.rowHeight)
                 .onHover { inside in
-                  if inside, !item.missing {
+                  if inside {
                     highlighted = item.path
                   }
                 }
@@ -102,7 +99,6 @@ private struct RepoPicker: View {
                   Button("Show in Finder") {
                     NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.path)])
                   }
-                  .disabled(item.missing)
                   Button("Remove from List") {
                     model.repositories.remove(item.path)
                   }
@@ -127,6 +123,10 @@ private struct RepoPicker: View {
     }
   }
 
+  private var currentPath: String? {
+    model.path.map { model.repositories.parent(of: $0) ?? $0 }
+  }
+
   private var placeholder: String {
     if !model.repositories.loaded {
       return "Loading…"
@@ -135,8 +135,8 @@ private struct RepoPicker: View {
   }
 
   private func active(in items: [RepositoryItem]) -> String? {
-    let available = items.filter { !$0.missing }
-    for path in [highlighted, query.isEmpty ? model.path : nil] {
+    let available = items
+    for path in [highlighted, query.isEmpty ? currentPath : nil] {
       if let path, available.contains(where: { $0.path == path }) {
         return path
       }
@@ -145,7 +145,7 @@ private struct RepoPicker: View {
   }
 
   private func move(_ step: Int, in items: [RepositoryItem]) {
-    let available = items.filter { !$0.missing }
+    let available = items
     guard !available.isEmpty else { return }
     let current = active(in: items)
     let index = available.firstIndex { $0.path == current }
@@ -185,13 +185,8 @@ private struct RepoRow: View {
           .truncationMode(.middle)
       }
       Spacer(minLength: 8)
-      if item.missing {
-        Text("Missing")
-          .font(.subheadline)
-          .foregroundStyle(.secondary)
-      }
     }
-    .foregroundStyle(highlighted ? AnyShapeStyle(.white) : item.missing ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
+    .foregroundStyle(highlighted ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
     .padding(.horizontal, 8)
     .frame(maxHeight: .infinity)
     .background {

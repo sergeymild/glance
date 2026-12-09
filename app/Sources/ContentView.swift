@@ -117,14 +117,6 @@ private struct DetailView: View {
       }
     } else if let error = model.errorText {
       ContentUnavailableView("Can't Open Repository", systemImage: "exclamationmark.triangle", description: Text(error))
-    } else if model.repo == nil, let missing = model.missingPath {
-      ContentUnavailableView {
-        Label("Repository Not Found", systemImage: "questionmark.folder")
-      } description: {
-        Text("\(RepositoryList.shorten(missing)) can't be found. It may have been moved or deleted.")
-      } actions: {
-        Button("Choose Repository…") { model.showPicker() }
-      }
     } else if let error = model.detailError {
       ContentUnavailableView("Can't Load Commit", systemImage: "exclamationmark.triangle", description: Text(error))
     } else if model.repo != nil && model.commits.isEmpty {

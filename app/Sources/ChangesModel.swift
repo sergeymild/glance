@@ -16,6 +16,8 @@ final class ChangesModel {
   @ObservationIgnored var onFilesChanged: (@MainActor () -> Void)?
   @ObservationIgnored private var repo: Repo?
   @ObservationIgnored private var watcher: RepoWatcher?
+  @ObservationIgnored private var watchedWorkdir: String?
+  @ObservationIgnored private var watchedGitDirs: [String] = []
   @ObservationIgnored private var generation = 0
   @ObservationIgnored private var loading = false
   @ObservationIgnored private var pending = false
@@ -121,14 +123,31 @@ final class ChangesModel {
     let commonDir = repo.commonDir()
     let paths = [repo.workdir(), gitDir, commonDir].compactMap { $0 }
     let ignored = [gitDir, commonDir].flatMap { ["\($0)/objects", "\($0)/logs"] }
-    watcher = RepoWatcher(paths: paths, ignored: ignored, latency: Self.latency) { [weak self] in
-      self?.changed()
+    watchedWorkdir = repo.workdir().map(RepoWatcher.resolve)
+    watchedGitDirs = [gitDir, commonDir].compactMap { $0 }.map(RepoWatcher.resolve)
+    watcher = RepoWatcher(paths: paths, ignored: ignored, latency: Self.latency) { [weak self] changed in
+      self?.changed(changed)
     }
   }
 
-  private func changed() {
+  private func changed(_ paths: [String]) {
+    let started = ContinuousClock.now
+    guard !paths.isEmpty, let workdir = watchedWorkdir else {
+      notifyChanged(started)
+      return
+    }
+    let gitDirs = watchedGitDirs
+    let generation = generation
+    Task {
+      let tracked = await Task.detached { IgnoreFilter.hasTracked(paths, workdir: workdir, gitDirs: gitDirs) }.value
+      guard generation == self.generation, tracked else { return }
+      notifyChanged(started)
+    }
+  }
+
+  private func notifyChanged(_ started: ContinuousClock.Instant) {
     if refreshStart == nil {
-      refreshStart = .now
+      refreshStart = started
     }
     refresh()
     onFilesChanged?()
@@ -143,11 +162,10 @@ final class ChangesModel {
       let result = await Task.detached { Result { try repo.workingChanges() } }.value
       guard generation == self.generation else { return }
       loading = false
+      apply(result)
       if pending {
         load()
-        return
       }
-      apply(result)
     }
   }
 

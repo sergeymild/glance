@@ -1,11 +1,12 @@
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::UNIX_EPOCH;
 
 use gix::bstr::ByteSlice;
 use gix::ObjectId;
 
+use crate::env::git_command;
 use crate::error::{err, fail, CoreError};
 use crate::models::*;
 use crate::repo::Repo;
@@ -24,7 +25,7 @@ fn has_ssh_override(workdir: &Path) -> bool {
     if std::env::var_os("GIT_SSH_COMMAND").is_some() || std::env::var_os("GIT_SSH").is_some() {
         return true;
     }
-    Command::new("git")
+    git_command()
         .args(["config", "--get", "core.sshCommand"])
         .current_dir(workdir)
         .stdin(Stdio::null())
@@ -34,7 +35,7 @@ fn has_ssh_override(workdir: &Path) -> bool {
 }
 
 fn run(workdir: &Path, args: &[&str]) -> Result<(), CoreError> {
-    let mut command = Command::new("git");
+    let mut command = git_command();
     command
         .args(args)
         .current_dir(workdir)

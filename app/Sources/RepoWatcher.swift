@@ -5,9 +5,9 @@ import Foundation
 final class RepoWatcher {
   private var stream: FSEventStreamRef?
   private let ignored: [String]
-  private let onChange: @MainActor () -> Void
+  private let onChange: @MainActor ([String]) -> Void
 
-  init(paths: [String], ignored: [String], latency: TimeInterval, onChange: @escaping @MainActor () -> Void) {
+  init(paths: [String], ignored: [String], latency: TimeInterval, onChange: @escaping @MainActor ([String]) -> Void) {
     self.ignored = ignored.map(Self.resolve)
     self.onChange = onChange
     let roots = Self.roots(paths.map(Self.resolve))
@@ -52,8 +52,13 @@ final class RepoWatcher {
 
   private func received(_ paths: [String], count: Int) {
     guard stream != nil else { return }
-    if paths.count < count || paths.contains(where: { !isIgnored($0) }) {
-      onChange()
+    if paths.count < count {
+      onChange([])
+      return
+    }
+    let fresh = paths.filter { !isIgnored($0) }
+    if !fresh.isEmpty {
+      onChange(fresh)
     }
   }
 
@@ -61,7 +66,7 @@ final class RepoWatcher {
     ignored.contains { path == $0 || path.hasPrefix($0 + "/") }
   }
 
-  private static func resolve(_ path: String) -> String {
+  static func resolve(_ path: String) -> String {
     URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
   }
 

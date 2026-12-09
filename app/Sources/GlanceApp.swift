@@ -62,6 +62,8 @@ struct GlanceApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
   func applicationWillFinishLaunching(_ notification: Notification) {
     _ = Timing.processStart
+    signal(SIGPIPE, SIG_IGN)
+    Task.detached(priority: .utility) { _ = gitToolsPath() }
     NSWindow.allowsAutomaticWindowTabbing = false
     switch LaunchArgs.current.appearance {
     case "dark":

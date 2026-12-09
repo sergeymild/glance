@@ -1,6 +1,7 @@
 mod branches;
 mod desktop;
 mod diff;
+mod env;
 mod error;
 mod lines;
 mod models;
@@ -21,6 +22,11 @@ uniffi::setup_scaffolding!();
 #[uniffi::export]
 pub fn core_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[uniffi::export]
+pub fn git_tools_path() -> String {
+    env::tools_path().to_string_lossy().into_owned()
 }
 
 #[uniffi::export]

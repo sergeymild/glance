@@ -120,7 +120,8 @@ enum Timing {
 }
 
 private let logFile: FileHandle? = {
-  let dir = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Logs/Glance")
+  let dir = LaunchArgs.current.supportDir.map { URL(fileURLWithPath: $0) }
+    ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Logs/Glance")
   try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
   let url = dir.appending(path: "glance.log")
   if !FileManager.default.fileExists(atPath: url.path) {

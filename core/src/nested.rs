@@ -3,6 +3,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use crate::env::git_command;
 use crate::error::{err, CoreError};
 use crate::models::NestedRepo;
 
@@ -17,7 +18,7 @@ const SKIPPED: &[&str] = &[
 ];
 
 fn git(dir: &Path) -> Command {
-    let mut command = Command::new("git");
+    let mut command = git_command();
     command
         .current_dir(dir)
         .env("GIT_OPTIONAL_LOCKS", "0")
