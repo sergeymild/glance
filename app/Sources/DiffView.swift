@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 struct DiffPane: View {
-  let file: FileChange?
+  let file: (any FileItem)?
   let path: String?
   let diff: DiffDocument?
   let error: String?
@@ -11,8 +11,15 @@ struct DiffPane: View {
     VStack(spacing: 0) {
       PaneHeader(border: Palette.diffBorder) {
         if let path {
-          PathText(path: path)
-            .accessibilityIdentifier("diff.path")
+          HStack(spacing: 4) {
+            if let old = file?.oldPath, old != path {
+              PathText(path: old)
+              Text(verbatim: "→")
+                .foregroundStyle(Color(nsColor: Palette.secondaryText))
+            }
+            PathText(path: path)
+          }
+          .accessibilityIdentifier("diff.path")
         }
         Spacer(minLength: 5)
         if path != nil {
@@ -23,8 +30,8 @@ struct DiffPane: View {
           .padding(.trailing, 5)
           .accessibilityHidden(true)
           if let file {
-            OcticonView(icon: Octicon.status(file.status), color: Palette.status(file.status))
-              .accessibilityLabel(String(describing: file.status))
+            OcticonView(icon: file.octicon, color: file.statusColor)
+              .accessibilityLabel(file.statusName)
           }
         }
       }
@@ -36,10 +43,12 @@ struct DiffPane: View {
   private var content: some View {
     if let error {
       DiffMessage(text: error)
+    } else if let diff, diff.tooLarge {
+      DiffMessage(text: "The diff is too large to be displayed.")
     } else if let diff, diff.isBinary {
       DiffMessage(text: "This binary file has changed.")
     } else if let diff, diff.rows.isEmpty {
-      DiffMessage(text: file?.status == .renamed ? "The file was renamed but not changed" : "No content changes found")
+      DiffMessage(text: file?.renamed == true ? "The file was renamed but not changed" : "No content changes found")
     } else if let diff {
       DiffTableView(document: diff)
     } else {
@@ -116,7 +125,7 @@ enum DiffMetrics {
 
   static func height(_ row: DiffDocument.Row) -> CGFloat {
     switch row {
-    case .hunk(_, .both): bothHeight
+    case .hunk(_, .both, _): bothHeight
     case .hunk: hunkHeight
     case .line: lineHeight
     }
@@ -178,19 +187,18 @@ private struct DiffTableView: NSViewRepresentable {
 
   func updateNSView(_ nsView: NSScrollView, context: Context) {
     let c = context.coordinator
-    guard c.document?.id != document.id, let table = c.table, let column = table.tableColumns.first else { return }
+    guard c.document?.id != document.id, let table = c.table else { return }
+    let samePlace = c.document?.path == document.path && c.document?.commitId == document.commitId
+    c.task?.cancel()
+    c.task = nil
     c.document = document
     c.cache.removeAll()
-    var width = DiffMetrics.width(document)
-    for (index, row) in document.rows.enumerated() {
-      guard case .line(let line) = row, line.noNewline else { continue }
-      let text = c.text(index, row)
-      width = max(width, ceil(DiffMetrics.textX(document.digits) + text.width + DiffMetrics.noNewlineWidth + 10))
-    }
-    column.minWidth = width
-    column.width = max(width, nsView.contentSize.width)
+    c.resize()
     table.reloadData()
-    table.scroll(.zero)
+    if !samePlace {
+      table.scroll(.zero)
+    }
+    c.autoExpand()
   }
 
   @MainActor
@@ -198,6 +206,133 @@ private struct DiffTableView: NSViewRepresentable {
     weak var table: NSTableView?
     var document: DiffDocument?
     var cache: [Int: DiffText] = [:]
+    var task: Task<Void, Never>?
+    private var autoExpanded = false
+    private var busy = false
+
+    func resize() {
+      guard let document, let table, let column = table.tableColumns.first else { return }
+      var width = DiffMetrics.width(document)
+      for (index, row) in document.rows.enumerated() {
+        guard case .line(let line) = row, line.noNewline else { continue }
+        let text = text(index, row)
+        width = max(width, ceil(DiffMetrics.textX(document.digits) + text.width + DiffMetrics.noNewlineWidth + 10))
+      }
+      column.minWidth = width
+      column.width = max(width, table.enclosingScrollView?.contentSize.width ?? width)
+    }
+
+    func press(_ button: ExpandButton) {
+      guard let table else { return }
+      let row = table.row(for: button)
+      guard row >= 0 else { return }
+      task = Task {
+        await expand(row, button.direction)
+      }
+    }
+
+    func autoExpand() {
+      let count = LaunchArgs.current.expand
+      guard count > 0, !autoExpanded else { return }
+      autoExpanded = true
+      task = Task {
+        for _ in 0..<count {
+          guard let document, let row = document.rows.firstIndex(where: Self.expandable) else { return }
+          guard case .hunk(_, let expansion, _) = document.rows[row] else { return }
+          await expand(row, expansion == .down ? .down : .up)
+          guard !Task.isCancelled else { return }
+        }
+      }
+    }
+
+    private static func expandable(_ row: DiffDocument.Row) -> Bool {
+      guard case .hunk(_, let expansion, _) = row else { return false }
+      return expansion != .none
+    }
+
+    private func expand(_ row: Int, _ direction: DiffDocument.Direction) async {
+      guard !busy, let document, let source = document.source, document.rows.indices.contains(row) else { return }
+      guard case .hunk(_, let expansion, let index) = document.rows[row] else { return }
+      let target: (Int, DiffDocument.Direction)? = switch expansion {
+      case .none: nil
+      case .up, .short: (index, .up)
+      case .down: (index, .down)
+      case .both: direction == .down ? (index - 1, .down) : (index, .up)
+      }
+      guard let target, let request = document.request(target.0, target.1) else { return }
+      let start = ContinuousClock.now
+      busy = true
+      defer {
+        busy = false
+      }
+      let lines = await Task.detached {
+        try? source.repo.fileLines(id: source.rev, path: source.path, side: .new, start: UInt32(request.start), count: UInt32(request.count))
+      }.value
+      guard !Task.isCancelled, let lines, var next = self.document, next.id == document.id else { return }
+      next.expand(request, lines: lines.lines, total: lines.total)
+      apply(next, anchor: row)
+      report("diff-expand-ms=\(Timing.ms(since: start)) lines=\(lines.lines.count)")
+    }
+
+    private func apply(_ next: DiffDocument, anchor: Int) {
+      guard let table, let old = document else { return }
+      let clip = table.enclosingScrollView?.contentView
+      let offset = table.rect(ofRow: anchor).minY - (clip?.bounds.minY ?? 0)
+      let a = old.rows
+      let b = next.rows
+      var prefix = 0
+      while prefix < a.count, prefix < b.count, Self.same(a[prefix], b[prefix]) {
+        prefix += 1
+      }
+      var suffix = 0
+      while suffix < a.count - prefix, suffix < b.count - prefix, Self.same(a[a.count - 1 - suffix], b[b.count - 1 - suffix]) {
+        suffix += 1
+      }
+      let delta = b.count - a.count
+      var changed = IndexSet()
+      for i in 0..<prefix where Self.differs(a[i], b[i]) {
+        changed.insert(i)
+      }
+      for i in (a.count - suffix)..<a.count where Self.differs(a[i], b[i + delta]) {
+        changed.insert(i + delta)
+      }
+      let mapped = anchor < prefix ? anchor : anchor >= a.count - suffix ? anchor + delta : prefix
+      document = next
+      cache.removeAll()
+      table.beginUpdates()
+      table.removeRows(at: IndexSet(prefix..<(a.count - suffix)), withAnimation: [])
+      table.insertRows(at: IndexSet(prefix..<(b.count - suffix)), withAnimation: [])
+      table.endUpdates()
+      if !changed.isEmpty {
+        table.noteHeightOfRows(withIndexesChanged: changed)
+        table.reloadData(forRowIndexes: changed, columnIndexes: IndexSet(integer: 0))
+      }
+      if old.digits != next.digits {
+        table.reloadData()
+      }
+      resize()
+      guard let clip, let scroll = table.enclosingScrollView else { return }
+      let y = table.rect(ofRow: min(mapped, b.count - 1)).minY - offset
+      let bounds = clip.constrainBoundsRect(NSRect(origin: NSPoint(x: clip.bounds.minX, y: y), size: clip.bounds.size))
+      clip.scroll(to: bounds.origin)
+      scroll.reflectScrolledClipView(clip)
+    }
+
+    private static func same(_ a: DiffDocument.Row, _ b: DiffDocument.Row) -> Bool {
+      switch (a, b) {
+      case (.hunk, .hunk):
+        true
+      case (.line(let x), .line(let y)):
+        x.kind == y.kind && x.oldNo == y.oldNo && x.newNo == y.newNo
+      default:
+        false
+      }
+    }
+
+    private static func differs(_ a: DiffDocument.Row, _ b: DiffDocument.Row) -> Bool {
+      guard case .hunk(let x, let e, _) = a, case .hunk(let y, let f, _) = b else { return false }
+      return x != y || e != f
+    }
 
     func numberOfRows(in tableView: NSTableView) -> Int {
       document?.rows.count ?? 0
@@ -212,10 +347,11 @@ private struct DiffTableView: NSViewRepresentable {
       guard let document else { return nil }
       let id = NSUserInterfaceItemIdentifier("diffLine")
       let view = tableView.makeView(withIdentifier: id, owner: nil) as? DiffLineView ?? DiffLineView(id)
-      view.row = document.rows[row]
       view.digits = document.digits
+      view.row = document.rows[row]
       view.text = text(row, document.rows[row])
       view.last = row == document.rows.count - 1
+      view.onPress = { [weak self] in self?.press($0) }
       view.needsDisplay = true
       return view
     }
@@ -243,20 +379,25 @@ private struct DiffText {
 
   init(_ row: DiffDocument.Row) {
     switch row {
-    case .hunk(let header, _):
+    case .hunk(let header, _, _):
       string = Self.make(header, color: Palette.hunkText)
       tabs = header.contains("\t")
       width = 0
     case .line(let line):
       let color = line.kind == .removed ? Palette.removedText : Palette.diffText
       let s = Self.make(line.text, color: color)
+      let length = s.length
+      for token in line.tokens {
+        let start = Int(token.range.start)
+        guard start < length, let syntax = Palette.syntax(token.kind) else { continue }
+        s.addAttribute(.foregroundColor, value: syntax, range: NSRange(location: start, length: min(Int(token.range.length), length - start)))
+      }
       let word: NSColor? = switch line.kind {
       case .added: Palette.addedWord
       case .removed: Palette.removedWord
       case .context: nil
       }
       if let word, !line.highlights.isEmpty {
-        let length = s.length
         for r in line.highlights {
           let start = Int(r.start)
           guard start < length else { continue }
@@ -280,10 +421,16 @@ private struct DiffText {
 }
 
 private final class DiffLineView: NSView {
-  var row: DiffDocument.Row?
+  var row: DiffDocument.Row? {
+    didSet {
+      layoutButtons()
+    }
+  }
   var digits = 3
   var text: DiffText?
   var last = false
+  var onPress: ((ExpandButton) -> Void)?
+  private var buttons: [ExpandButton] = []
 
   init(_ id: NSUserInterfaceItemIdentifier) {
     super.init(frame: .zero)
@@ -307,6 +454,38 @@ private final class DiffLineView: NSView {
     needsDisplay = true
   }
 
+  override func setFrameSize(_ newSize: NSSize) {
+    super.setFrameSize(newSize)
+    layoutButtons()
+  }
+
+  private func layoutButtons() {
+    let specs: [(Octicon, DiffDocument.Direction, CGFloat, CGFloat)] = switch row {
+    case .some(.hunk(_, .up, _)): [(.foldUp, .up, 0, DiffMetrics.hunkHeight)]
+    case .some(.hunk(_, .down, _)): [(.foldDown, .down, 0, DiffMetrics.hunkHeight)]
+    case .some(.hunk(_, .short, _)): [(.fold, .up, 0, DiffMetrics.hunkHeight)]
+    case .some(.hunk(_, .both, _)): [(.foldDown, .down, 0, 22), (.foldUp, .up, 22, DiffMetrics.bothHeight - 22)]
+    default: []
+    }
+    while buttons.count < specs.count {
+      let button = ExpandButton()
+      addSubview(button)
+      buttons.append(button)
+    }
+    let width = DiffMetrics.gutterWidth(digits)
+    for (i, button) in buttons.enumerated() {
+      guard i < specs.count else {
+        button.isHidden = true
+        continue
+      }
+      let (icon, direction, y, h) = specs[i]
+      button.isHidden = false
+      button.configure(icon: icon, direction: direction, short: icon == .fold)
+      button.frame = NSRect(x: 0, y: y, width: width, height: h)
+      button.onPress = { [weak self] in self?.onPress?($0) }
+    }
+  }
+
   override func draw(_ dirtyRect: NSRect) {
     guard let row else { return }
     let numberW = DiffMetrics.numberWidth(digits)
@@ -316,25 +495,11 @@ private final class DiffLineView: NSView {
     let y = floor((h - DiffMetrics.fontHeight) / 2)
 
     switch row {
-    case .hunk(_, let expansion):
+    case .hunk:
       Palette.hunkLine.setFill()
       bounds.fill()
       Palette.hunkGutter.setFill()
       NSRect(x: 0, y: 0, width: gutterW, height: h).fill()
-      let iconX = floor(gutterW / 2 - 8)
-      switch expansion {
-      case .none:
-        break
-      case .up:
-        OcticonRenderer.draw(.foldUp, in: NSRect(x: iconX, y: 5, width: 16, height: 16), color: Palette.hunkText)
-      case .down:
-        OcticonRenderer.draw(.foldDown, in: NSRect(x: iconX, y: 5, width: 16, height: 16), color: Palette.hunkText)
-      case .short:
-        OcticonRenderer.draw(.fold, in: NSRect(x: iconX, y: 5, width: 16, height: 16), color: Palette.hunkText)
-      case .both:
-        OcticonRenderer.draw(.foldDown, in: NSRect(x: iconX, y: 5, width: 16, height: 16), color: Palette.hunkText)
-        OcticonRenderer.draw(.foldUp, in: NSRect(x: iconX, y: 27, width: 16, height: 16), color: Palette.hunkText)
-      }
       if last {
         Palette.diffBorder.setFill()
         NSRect(x: 0, y: h - 1, width: bounds.width, height: 1).fill()
@@ -398,5 +563,90 @@ private final class DiffLineView: NSView {
       return
     }
     s.draw(with: NSRect(x: x, y: y, width: bounds.width - x, height: DiffMetrics.fontHeight), options: [.usesLineFragmentOrigin])
+  }
+}
+
+final class ExpandButton: NSView {
+  private(set) var direction = DiffDocument.Direction.up
+  var onPress: ((ExpandButton) -> Void)?
+  private var icon = Octicon.foldUp
+  private var hover = false
+  private var tracking: NSTrackingArea?
+
+  override var isFlipped: Bool {
+    true
+  }
+
+  func configure(icon: Octicon, direction: DiffDocument.Direction, short: Bool) {
+    self.icon = icon
+    self.direction = direction
+    hover = false
+    let title = short ? "Expand All" : direction == .up ? "Expand Up" : "Expand Down"
+    toolTip = title
+    setAccessibilityElement(true)
+    setAccessibilityRole(.button)
+    setAccessibilityLabel(title)
+    setAccessibilityIdentifier(direction == .up ? "diff.expandUp" : "diff.expandDown")
+    needsDisplay = true
+  }
+
+  override func accessibilityPerformPress() -> Bool {
+    onPress?(self)
+    return true
+  }
+
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    if let tracking {
+      removeTrackingArea(tracking)
+    }
+    let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+    addTrackingArea(area)
+    tracking = area
+  }
+
+  override func resetCursorRects() {
+    addCursorRect(bounds, cursor: .pointingHand)
+  }
+
+  override func mouseEntered(with event: NSEvent) {
+    hover = true
+    needsDisplay = true
+  }
+
+  override func mouseExited(with event: NSEvent) {
+    hover = false
+    needsDisplay = true
+  }
+
+  override func mouseDown(with event: NSEvent) {}
+
+  override func mouseUp(with event: NSEvent) {
+    guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+    onPress?(self)
+  }
+
+  override func draw(_ dirtyRect: NSRect) {
+    if hover {
+      Palette.expandHover.setFill()
+      bounds.fill()
+    }
+    let rect = NSRect(x: floor(bounds.width / 2 - 8), y: 5, width: 16, height: 16)
+    OcticonRenderer.draw(icon, in: rect, color: hover ? Palette.expandHoverIcon : Palette.hunkText)
+  }
+}
+
+@MainActor
+enum Highlighting {
+  private static var started = false
+
+  static func warmUp() {
+    guard !started else { return }
+    started = true
+    Task.detached(priority: .background) {
+      let start = ContinuousClock.now
+      warmUpHighlighting()
+      report("highlight-warmup-ms=\(Timing.ms(since: start))")
+    }
   }
 }

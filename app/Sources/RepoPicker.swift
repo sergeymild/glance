@@ -8,25 +8,9 @@ struct RepoButton: View {
     Button {
       model.togglePicker()
     } label: {
-      HStack(spacing: 8) {
-        VStack(alignment: .leading, spacing: 0) {
-          Text(title)
-            .font(.system(size: 12, weight: .semibold))
-            .lineLimit(1)
-          if let subtitle {
-            Text(subtitle)
-              .font(.system(size: 10))
-              .foregroundStyle(.secondary)
-              .lineLimit(1)
-          }
-        }
-        Image(systemName: "chevron.down")
-          .font(.system(size: 10, weight: .semibold))
-          .foregroundStyle(.secondary)
-      }
-      .padding(.horizontal, 6)
-      .frame(maxWidth: 260, alignment: .leading)
+      ToolbarLabel(icon: "folder", caption: caption, value: title, width: ToolbarWidth.repository)
     }
+    .buttonStyle(.toolbarGlass)
     .help("Switch Repository")
     .accessibilityIdentifier("repos.button")
     .popover(isPresented: $model.pickerShown, arrowEdge: .bottom) {
@@ -35,6 +19,9 @@ struct RepoButton: View {
   }
 
   private var title: String {
+    if let root = model.modules.rootName {
+      return root
+    }
     if !model.name.isEmpty {
       return model.name
     }
@@ -44,11 +31,8 @@ struct RepoButton: View {
     return "No Repository"
   }
 
-  private var subtitle: String? {
-    if model.repo != nil {
-      return model.branch
-    }
-    return model.missingPath == nil ? nil : "Missing"
+  private var caption: String {
+    model.repo == nil && model.missingPath != nil ? "Missing Repository" : "Current Repository"
   }
 }
 
@@ -223,8 +207,9 @@ private struct RepoRow: View {
   }
 }
 
-private struct SearchField: NSViewRepresentable {
+struct SearchField: NSViewRepresentable {
   @Binding var text: String
+  var identifier = "repos.search"
   let onMove: (Int) -> Void
   let onSubmit: () -> Void
   let onCancel: () -> Void
@@ -239,7 +224,7 @@ private struct SearchField: NSViewRepresentable {
     field.sendsSearchStringImmediately = true
     field.focusRingType = .none
     field.delegate = context.coordinator
-    field.setAccessibilityIdentifier("repos.search")
+    field.setAccessibilityIdentifier(identifier)
     DispatchQueue.main.async {
       field.window?.makeFirstResponder(field)
     }

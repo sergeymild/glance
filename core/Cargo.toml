@@ -12,10 +12,32 @@ name = "uniffi-bindgen"
 path = "src/bin/uniffi-bindgen.rs"
 
 [dependencies]
+libc = "0.2"
 gix = { version = "0.91", default-features = false, features = ["blob-diff", "revision", "sha1", "max-performance"] }
 similar = "3"
 snap = "1"
 thiserror = "2"
+tree-sitter = "0.27"
+tree-sitter-bash = "0.25.1"
+tree-sitter-c = "0.24.2"
+tree-sitter-cpp = "0.23.4"
+tree-sitter-css = "0.25.0"
+tree-sitter-go = "0.25.0"
+tree-sitter-highlight = "0.27.2"
+tree-sitter-html = "0.23.2"
+tree-sitter-java = "0.23.5"
+tree-sitter-javascript = "0.25.0"
+tree-sitter-json = "0.24.8"
+tree-sitter-kotlin-ng = "1.1.0"
+tree-sitter-md = "0.5.4"
+tree-sitter-objc = "3.0.2"
+tree-sitter-python = "0.25.0"
+tree-sitter-ruby = "0.23.1"
+tree-sitter-rust = "0.24.2"
+tree-sitter-scss = "1.0.0"
+tree-sitter-swift = "0.7.4"
+tree-sitter-typescript = "0.23.2"
+tree-sitter-yaml = "0.7.2"
 uniffi = { version = "0.33", features = ["cli"] }
 
 [dev-dependencies]

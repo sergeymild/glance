@@ -10,8 +10,23 @@ struct LaunchArgs {
   var repoSearch: String?
   var switchRepo: String?
   var showRepoPicker = false
+  var showBranches = false
+  var showWorktrees = false
+  var showModules = false
+  var showFilter = false
+  var filter: StatusFilter = []
+  var allowFetch = false
+  var dumpMenu = false
+  var checkout: String?
+  var syncOp: SyncOp?
+  var tab: RepoTab?
+  var expand = 0
 
   static let current = parse(CommandLine.arguments)
+
+  var fetchAllowed: Bool {
+    supportDir == nil || allowFetch
+  }
 
   static func parse(_ args: [String]) -> LaunchArgs {
     var result = LaunchArgs()
@@ -34,10 +49,44 @@ struct LaunchArgs {
         result.desktopSupportDir = value.map { ($0 as NSString).expandingTildeInPath }
       case "--switch-repo":
         result.switchRepo = value.map { ($0 as NSString).expandingTildeInPath }
+      case "--tab":
+        result.tab = value.flatMap(RepoTab.init(rawValue:))
       case "--repo-search":
         result.repoSearch = value
+      case "--checkout":
+        result.checkout = value
+      case "--filter":
+        result.filter = Set((value ?? "").split(separator: ",").compactMap { StatusKind.named(String($0)) })
+      case "--sync-op":
+        result.syncOp = value.flatMap(SyncOp.init(rawValue:))
+      case "--expand":
+        result.expand = value.flatMap { Int($0) } ?? 0
       case "--show-repo-picker":
         result.showRepoPicker = true
+        i += 1
+        continue
+      case "--show-branches":
+        result.showBranches = true
+        i += 1
+        continue
+      case "--show-worktrees":
+        result.showWorktrees = true
+        i += 1
+        continue
+      case "--show-modules":
+        result.showModules = true
+        i += 1
+        continue
+      case "--show-filter":
+        result.showFilter = true
+        i += 1
+        continue
+      case "--allow-fetch":
+        result.allowFetch = true
+        i += 1
+        continue
+      case "--dump-menu":
+        result.dumpMenu = true
         i += 1
         continue
       default:

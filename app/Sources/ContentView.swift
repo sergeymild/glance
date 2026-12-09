@@ -7,16 +7,28 @@ struct ContentView: View {
 
   var body: some View {
     NavigationSplitView {
-      CommitListView(
-        commits: model.commits,
-        authors: model.authors,
-        selectedId: model.selectedCommitId,
-        pageFailed: model.pageFailed,
-        onSelect: { model.selectCommit($0) },
-        onNearEnd: { model.loadMore() },
-        onRetry: { model.retryLoadMore() },
-        onShown: { model.commitsShown() }
-      )
+      VStack(spacing: 0) {
+        TabBar(selected: model.tab, changes: model.changes, onSelect: { model.selectTab($0) })
+        switch model.tab {
+        case .changes:
+          ChangesSidebar(model: model)
+        case .history:
+          CommitListView(
+            commits: model.commits,
+            authors: model.authors,
+            selectedId: model.selectedCommitId,
+            pageFailed: model.pageFailed,
+            onSelect: { model.selectCommit($0) },
+            onNearEnd: { model.loadMore() },
+            onRetry: { model.retryLoadMore() },
+            onShown: { model.commitsShown() }
+          )
+        }
+      }
+      .background(alignment: .top) {
+        Color(nsColor: Palette.background)
+          .ignoresSafeArea(edges: .top)
+      }
       .navigationSplitViewColumnWidth(min: 260, ideal: 400, max: 720)
     } detail: {
       DetailView(model: model)
@@ -25,8 +37,23 @@ struct ContentView: View {
     .toolbar(removing: .title)
     .toolbar {
       ToolbarItem(placement: .navigation) {
-        RepoButton(model: model)
+        HStack(spacing: 8) {
+          RepoButton(model: model)
+          if model.modules.visible {
+            ModuleButton(modules: model.modules)
+          }
+          if model.repo != nil {
+            if model.git.showsWorktrees {
+              WorktreeButton(git: model.git)
+            }
+            BranchButton(git: model.git, fallback: model.branch)
+            if model.git.sync?.remote != nil {
+              SyncButton(git: model.git)
+            }
+          }
+        }
       }
+      .sharedBackgroundVisibility(.hidden)
       ToolbarItem(placement: .primaryAction) {
         Button("Open Repository", systemImage: "folder") { model.showOpenPanel() }
       }
@@ -57,6 +84,13 @@ struct ContentView: View {
       dropTargeted = targeted
     }
     .background(WindowReader())
+    .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+      guard let window = note.object as? NSWindow, window.canBecomeMain else { return }
+      model.refreshOnFocus()
+    }
+    .onDisappear {
+      model.changes.stop()
+    }
   }
 }
 
@@ -64,7 +98,9 @@ private struct DetailView: View {
   let model: RepoModel
 
   var body: some View {
-    if let detail = model.detail {
+    if model.tab == .changes, model.repo != nil {
+      ChangesDetail(model: model.changes)
+    } else if let detail = model.detail {
       VStack(spacing: 0) {
         CommitSummaryView(detail: detail, stats: model.stats)
         Divider()
@@ -150,9 +186,7 @@ private struct ColumnSplit<Leading: View, Trailing: View>: View {
             Color.clear
               .frame(width: 7)
               .contentShape(.rect)
-              .overlay {
-                ResizeCursor()
-              }
+              .pointerStyle(.columnResize)
               .gesture(
                 DragGesture(minimumDistance: 0, coordinateSpace: .global)
                   .updating($dragStart) { _, start, _ in
@@ -162,9 +196,10 @@ private struct ColumnSplit<Leading: View, Trailing: View>: View {
                   }
                   .onChanged { value in
                     if !cursorPushed {
-                      NSCursor.resizeLeftRight.push()
+                      NSCursor.columnResize.push()
                       cursorPushed = true
                     }
+                    NSCursor.columnResize.set()
                     width = clamp((dragStart ?? shown) + value.translation.width, total: proxy.size.width)
                   }
                   .onEnded { _ in
@@ -177,6 +212,7 @@ private struct ColumnSplit<Leading: View, Trailing: View>: View {
         trailing
           .frame(maxWidth: .infinity)
       }
+      .pointerStyle(dragStart == nil ? nil : .columnResize)
     }
     .onChange(of: dragStart == nil) { _, idle in
       if idle {
@@ -199,34 +235,6 @@ private struct ColumnSplit<Leading: View, Trailing: View>: View {
   }
 }
 
-private struct ResizeCursor: NSViewRepresentable {
-  func makeNSView(context: Context) -> CursorView {
-    CursorView()
-  }
-
-  func updateNSView(_ nsView: CursorView, context: Context) {}
-
-  final class CursorView: NSView {
-    override func hitTest(_ point: NSPoint) -> NSView? {
-      nil
-    }
-
-    override func resetCursorRects() {
-      addCursorRect(bounds, cursor: .resizeLeftRight)
-    }
-
-    override func setFrameSize(_ newSize: NSSize) {
-      super.setFrameSize(newSize)
-      window?.invalidateCursorRects(for: self)
-    }
-
-    override func viewDidMoveToWindow() {
-      super.viewDidMoveToWindow()
-      window?.invalidateCursorRects(for: self)
-    }
-  }
-}
-
 private struct WindowReader: NSViewRepresentable {
   func makeNSView(context: Context) -> ReaderView {
     ReaderView()
@@ -243,6 +251,7 @@ private struct WindowReader: NSViewRepresentable {
       reported = true
       DispatchQueue.main.async {
         report("window-id=\(window.windowNumber)")
+        Highlighting.warmUp()
       }
     }
   }

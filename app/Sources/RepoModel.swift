@@ -15,7 +15,13 @@ private func defaultsSuite(_ dir: String) -> UserDefaults {
 @Observable
 final class RepoModel {
   let repositories = RepositoryList()
+  let changes = ChangesModel()
+  let git = GitModel()
+  let modules = ModuleModel()
+  private(set) var tab = RepoTab.changes
   var pickerShown = false
+  var filterShown = false
+  private(set) var historyFilter: StatusFilter = []
   private(set) var repo: Repo?
   private(set) var path: String?
   private(set) var missingPath: String?
@@ -35,6 +41,10 @@ final class RepoModel {
   private(set) var pageFailed = false
 
   @ObservationIgnored private var started = false
+  @ObservationIgnored private var tabs: [String: RepoTab] = [:]
+  @ObservationIgnored private var historyFilters: [String: StatusFilter] = [:]
+  @ObservationIgnored private var changesFilters: [String: StatusFilter] = [:]
+  @ObservationIgnored private var filterLaunchDone = false
   @ObservationIgnored private var loadingPage = false
   @ObservationIgnored private var reachedEnd = false
   @ObservationIgnored private var firstCommitsReported = false
@@ -57,10 +67,28 @@ final class RepoModel {
     guard !started else { return }
     started = true
     let args = LaunchArgs.current
+    git.onChanged = { [weak self] in
+      self?.reload()
+    }
+    git.onOpenWorktree = { [weak self] path in
+      self?.open(path: path, started: .now)
+    }
+    modules.onOpen = { [weak self] path in
+      self?.open(path: path, started: .now)
+    }
+    changes.onFilesChanged = { [weak self] in
+      self?.git.refresh()
+    }
     Task {
       await repositories.load()
     }
     if let path = args.repo {
+      let key = RepositoryList.normalize(path)
+      if let tab = args.tab {
+        tabs[key] = tab
+      }
+      historyFilters[key] = args.filter
+      changesFilters[key] = args.filter
       open(path: path, commit: args.commit, file: args.file)
     } else if let path = defaults.string(forKey: lastRepoKey) {
       if FileManager.default.fileExists(atPath: path) {
@@ -154,6 +182,7 @@ final class RepoModel {
 
   func open(path: String, commit: String? = nil, file: String? = nil, started: ContinuousClock.Instant? = nil) {
     let path = RepositoryList.normalize(path)
+    let begin = started ?? .now
     openTask?.cancel()
     openTask = Task {
       let result = await Task.detached {
@@ -165,10 +194,17 @@ final class RepoModel {
       guard !Task.isCancelled else { return }
       switch result {
       case .success(let (repo, name, head, page)):
+        let keep = path == self.path
         reset()
         self.repo = repo
         self.path = path
         self.name = name
+        tab = tabs[path] ?? .changes
+        filterShown = false
+        historyFilter = historyFilters[path] ?? []
+        changes.attach(repo, filter: changesFilters[path] ?? [], started: begin)
+        git.attach(repo, keep: keep)
+        modules.attach(path)
         missingPath = nil
         branch = head.branch ?? String(head.sha.prefix(9))
         append(page)
@@ -179,6 +215,7 @@ final class RepoModel {
       case .failure(let error):
         if repo == nil {
           reset()
+          modules.attach(nil)
           errorText = describe(error)
         } else {
           show(notice: "“\((path as NSString).lastPathComponent)” isn't a git repository")
@@ -187,7 +224,108 @@ final class RepoModel {
     }
   }
 
+  func selectTab(_ next: RepoTab) {
+    guard next != tab else { return }
+    tab = next
+    filterShown = false
+    if let path {
+      tabs[path] = next
+    }
+    if next == .changes {
+      changes.opened()
+      changes.refreshOnFocus()
+    }
+  }
+
+  func setHistoryFilter(_ next: StatusFilter) {
+    historyFilter = next
+    if let path {
+      historyFilters[path] = next
+    }
+    guard let detail else { return }
+    let shown = next.apply(detail.files)
+    if !shown.contains(where: { $0.path == selectedPath }) {
+      selectFile(shown.first?.path)
+    }
+  }
+
+  func setChangesFilter(_ next: StatusFilter) {
+    changes.setFilter(next)
+    if let path {
+      changesFilters[path] = next
+    }
+  }
+
+  func changesShown() {
+    changes.listShown()
+    showFilterOnLaunch()
+  }
+
+  private func showFilterOnLaunch() {
+    guard LaunchArgs.current.showFilter, !filterLaunchDone else { return }
+    filterLaunchDone = true
+    Task {
+      try? await Task.sleep(for: .milliseconds(500))
+      filterShown = true
+    }
+  }
+
+  func refresh() {
+    changes.refresh()
+    git.refresh(branches: true)
+    refreshHistory()
+  }
+
+  func showInFinder() {
+    guard let path else { return }
+    NSWorkspace.shared.open(URL(fileURLWithPath: path, isDirectory: true))
+  }
+
+  func openInTerminal() {
+    guard let path else { return }
+    Terminal.open(path)
+  }
+
+  func copyPath() {
+    guard let path else { return }
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(path, forType: .string)
+    show(notice: "Copied \(path)")
+  }
+
+  private func refreshHistory() {
+    guard let repo else { return }
+    Task {
+      let result = await Task.detached {
+        try? (repo.head(), repo.log(skip: 0, limit: pageSize))
+      }.value
+      guard let (head, page) = result, self.repo === repo else { return }
+      branch = head.branch ?? String(head.sha.prefix(9))
+      guard page.map(\.id) != commits.prefix(page.count).map(\.id) else { return }
+      pageTask?.cancel()
+      loadingPage = false
+      pageFailed = false
+      commits = []
+      append(page)
+      if let id = selectedCommitId, !page.contains(where: { $0.id == id }) {
+        selectCommit(page.first?.id)
+      }
+    }
+  }
+
+  func refreshOnFocus() {
+    changes.refreshOnFocus()
+    git.refresh()
+  }
+
+  private func reload() {
+    guard let path else { return }
+    open(path: path)
+  }
+
   private func reset() {
+    changes.attach(nil)
+    git.attach(nil, keep: true)
     pageTask?.cancel()
     detailTask?.cancel()
     statsTask?.cancel()
@@ -280,7 +418,8 @@ final class RepoModel {
 
   private func apply(_ detail: CommitDetail, repo: Repo, file: String?) {
     let sameCommit = self.detail?.id == detail.id
-    let keep = sameCommit ? selectedPath.flatMap { p in detail.files.contains { $0.path == p } ? p : nil } : nil
+    let shown = historyFilter.apply(detail.files)
+    let keep = sameCommit ? selectedPath.flatMap { p in shown.contains { $0.path == p } ? p : nil } : nil
     selectedCommitId = detail.id
     detailError = nil
     if !sameCommit {
@@ -291,11 +430,12 @@ final class RepoModel {
     if people.count > 1, authors[detail.id] != people {
       authors[detail.id] = people
     }
-    selectFile(file ?? keep ?? detail.files.first?.path, force: !sameCommit || keep == nil)
+    selectFile(file ?? keep ?? shown.first?.path, force: !sameCommit || keep == nil)
     loadStats(repo, detail.id)
   }
 
   func fileListShown() {
+    showFilterOnLaunch()
     guard let start = commitOpenStart else { return }
     commitOpenStart = nil
     report("commit-open-ms=\(Timing.ms(since: start))")
@@ -319,14 +459,16 @@ final class RepoModel {
       diff = nil
       return
     }
+    let start = ContinuousClock.now
     diffTask = Task {
       let result = await Task.detached {
-        Result { DiffDocument(try repo.fileDiff(id: id, path: path), commitId: id, path: path) }
+        Result { DiffDocument(try repo.fileDiff(id: id, path: path), commitId: id, path: path, repo: repo, rev: id) }
       }.value
       guard !Task.isCancelled, selectedPath == path, detail?.id == id else { return }
       switch result {
       case .success(let doc):
         diff = doc
+        report("diff-open-ms=\(Timing.ms(since: start))")
       case .failure(let error):
         diff = nil
         diffError = describe(error)

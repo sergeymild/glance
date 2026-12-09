@@ -2,46 +2,48 @@ import AppKit
 import SwiftUI
 
 struct FilePane: View {
-  let model: RepoModel
+  @Bindable var model: RepoModel
   let detail: CommitDetail
 
   var body: some View {
+    let visible = model.historyFilter.apply(detail.files)
     VStack(spacing: 0) {
-      PaneHeader(border: Palette.border) {
-        Text(verbatim: detail.files.count == 1 ? "1 changed file" : "\(detail.files.count) changed files")
-          .foregroundStyle(Color(nsColor: Palette.text))
-          .lineLimit(1)
-          .frame(maxWidth: .infinity)
-          .accessibilityIdentifier("commit.fileCount")
-        FilterButton()
-      }
-      FileListView(
-        commitId: detail.id,
+      FilterHeader(
         files: detail.files,
-        selectedPath: model.selectedPath,
-        onSelect: { model.selectFile($0) },
-        onShown: { model.fileListShown() }
+        visible: visible.count,
+        kinds: StatusKind.committed,
+        filter: model.historyFilter,
+        loaded: true,
+        countId: "commit.fileCount",
+        shown: $model.filterShown,
+        onChange: { model.setHistoryFilter($0) }
       )
+      if visible.isEmpty && !detail.files.isEmpty {
+        NoMatches()
+      } else {
+        FileListView(
+          listId: detail.id,
+          revision: model.historyFilter.mask,
+          files: visible,
+          selectedPath: model.selectedPath,
+          onSelect: { model.selectFile($0) },
+          onShown: { model.fileListShown() }
+        )
+      }
     }
     .background(Color(nsColor: Palette.background))
   }
 }
 
-private struct FilterButton: View {
+struct NoMatches: View {
   var body: some View {
-    HStack(spacing: 0) {
-      OcticonView(icon: .filter, color: Palette.text)
-      OcticonView(icon: .triangleDown, color: Palette.text)
-    }
-    .padding(.leading, 11)
-    .padding(.trailing, 6)
-    .frame(height: 24)
-    .background(Color(nsColor: Palette.buttonBackground), in: .rect(cornerRadius: 6))
-    .overlay {
-      RoundedRectangle(cornerRadius: 6)
-        .strokeBorder(Color(nsColor: Palette.buttonBorder), lineWidth: 1)
-    }
-    .accessibilityHidden(true)
+    Text("No files match the filter")
+      .font(.system(size: 12))
+      .foregroundStyle(Color(nsColor: Palette.secondaryText))
+      .multilineTextAlignment(.center)
+      .padding(10)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .background(Color(nsColor: Palette.background))
   }
 }
 
@@ -65,15 +67,72 @@ struct PaneHeader<Content: View>: View {
   }
 }
 
-private struct FileListView: NSViewRepresentable {
-  let commitId: String
-  let files: [FileChange]
+@MainActor
+protocol FileItem {
+  var path: String { get }
+  var oldPath: String? { get }
+  var octicon: Octicon { get }
+  var statusColor: NSColor { get }
+  var statusName: String { get }
+  var renamed: Bool { get }
+  var kind: StatusKind? { get }
+}
+
+extension FileChange: FileItem {
+  var octicon: Octicon {
+    Octicon.status(status)
+  }
+
+  var statusColor: NSColor {
+    Palette.status(status)
+  }
+
+  var statusName: String {
+    String(describing: status)
+  }
+
+  var renamed: Bool {
+    status == .renamed
+  }
+
+  var kind: StatusKind? {
+    StatusKind(status)
+  }
+}
+
+extension WorkingChange: FileItem {
+  var octicon: Octicon {
+    Octicon.status(status)
+  }
+
+  var statusColor: NSColor {
+    Palette.status(status)
+  }
+
+  var statusName: String {
+    String(describing: status)
+  }
+
+  var renamed: Bool {
+    status == .renamed
+  }
+
+  var kind: StatusKind? {
+    StatusKind(status)
+  }
+}
+
+struct FileListView<Item: FileItem>: NSViewRepresentable {
+  let listId: String
+  var revision = 0
+  let files: [Item]
   let selectedPath: String?
+  var tableId = "commit.fileList"
   let onSelect: @MainActor (String) -> Void
   let onShown: @MainActor () -> Void
 
-  func makeCoordinator() -> Coordinator {
-    Coordinator()
+  func makeCoordinator() -> FileListCoordinator {
+    FileListCoordinator()
   }
 
   func makeNSView(context: Context) -> NSScrollView {
@@ -92,7 +151,7 @@ private struct FileListView: NSViewRepresentable {
     table.addTableColumn(column)
     table.dataSource = context.coordinator
     table.delegate = context.coordinator
-    table.setAccessibilityIdentifier("commit.fileList")
+    table.setAccessibilityIdentifier(tableId)
     let scroll = NSScrollView()
     scroll.documentView = table
     scroll.hasVerticalScroller = true
@@ -106,70 +165,130 @@ private struct FileListView: NSViewRepresentable {
   func updateNSView(_ nsView: NSScrollView, context: Context) {
     let c = context.coordinator
     c.onSelect = onSelect
-    guard c.commitId != commitId else {
+    if c.listId != listId {
+      c.listId = listId
+      c.revision = revision
+      c.files = files
+      c.table?.reloadData()
+      c.table?.scrollRowToVisible(0)
       c.select(selectedPath)
+      DispatchQueue.main.async {
+        onShown()
+        c.focusOnce()
+      }
       return
     }
-    c.commitId = commitId
-    c.files = files
-    c.table?.reloadData()
-    c.table?.scrollRowToVisible(0)
+    if c.revision != revision {
+      c.revision = revision
+      c.apply(files)
+      c.select(selectedPath)
+      DispatchQueue.main.async {
+        onShown()
+      }
+      return
+    }
     c.select(selectedPath)
-    DispatchQueue.main.async {
-      onShown()
-      c.focusOnce()
+  }
+}
+
+@MainActor
+final class FileListCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+  weak var table: NSTableView?
+  var listId: String?
+  var revision = 0
+  var files: [any FileItem] = []
+  var onSelect: @MainActor (String) -> Void = { _ in }
+  private var syncing = false
+  private static var focused = false
+  private static let maxStepChanges = 1000
+
+  func focusOnce() {
+    guard !Self.focused, let table, let window = table.window else { return }
+    Self.focused = true
+    window.makeFirstResponder(table)
+  }
+
+  func apply(_ new: [any FileItem]) {
+    let old = files
+    files = new
+    guard let table else { return }
+    syncing = true
+    defer { syncing = false }
+    let oldPaths = old.map(\.path)
+    let newPaths = new.map(\.path)
+    let common = Set(oldPaths).intersection(newPaths).count
+    guard
+      !old.isEmpty,
+      !new.isEmpty,
+      old.count + new.count - 2 * common <= Self.maxStepChanges
+    else {
+      let origin = table.enclosingScrollView?.contentView.bounds.origin ?? .zero
+      table.reloadData()
+      table.scroll(origin)
+      return
+    }
+    var removed = IndexSet()
+    var inserted = IndexSet()
+    for change in newPaths.difference(from: oldPaths) {
+      switch change {
+      case .remove(let offset, _, _):
+        removed.insert(offset)
+      case .insert(let offset, _, _):
+        inserted.insert(offset)
+      }
+    }
+    if !removed.isEmpty || !inserted.isEmpty {
+      table.beginUpdates()
+      table.removeRows(at: removed, withAnimation: [])
+      table.insertRows(at: inserted, withAnimation: [])
+      table.endUpdates()
+    }
+    let byPath = Dictionary(old.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
+    var changed = IndexSet()
+    for (index, item) in new.enumerated() where !inserted.contains(index) {
+      guard let before = byPath[item.path] else { continue }
+      if before.oldPath != item.oldPath || before.statusName != item.statusName {
+        changed.insert(index)
+      }
+    }
+    if !changed.isEmpty {
+      table.reloadData(forRowIndexes: changed, columnIndexes: [0])
     }
   }
 
-  @MainActor
-  final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
-    weak var table: NSTableView?
-    var commitId: String?
-    var files: [FileChange] = []
-    var onSelect: @MainActor (String) -> Void = { _ in }
-    private var syncing = false
-    private static var focused = false
-
-    func focusOnce() {
-      guard !Self.focused, let table, let window = table.window else { return }
-      Self.focused = true
-      window.makeFirstResponder(table)
+  func select(_ path: String?) {
+    guard let table else { return }
+    let row = path.flatMap { p in files.firstIndex { $0.path == p } } ?? -1
+    guard row != table.selectedRow else { return }
+    syncing = true
+    if row >= 0 {
+      table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+      table.scrollRowToVisible(row)
+    } else {
+      table.deselectAll(nil)
     }
+    syncing = false
+  }
 
-    func select(_ path: String?) {
-      guard let table else { return }
-      let row = path.flatMap { p in files.firstIndex { $0.path == p } } ?? -1
-      guard row != table.selectedRow else { return }
-      syncing = true
-      if row >= 0 {
-        table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-        table.scrollRowToVisible(row)
-      } else {
-        table.deselectAll(nil)
-      }
-      syncing = false
-    }
+  func numberOfRows(in tableView: NSTableView) -> Int {
+    files.count
+  }
 
-    func numberOfRows(in tableView: NSTableView) -> Int {
-      files.count
-    }
+  func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+    let id = NSUserInterfaceItemIdentifier("fileRowView")
+    return tableView.makeView(withIdentifier: id, owner: nil) as? ListRowView ?? ListRowView(id, style: .file)
+  }
 
-    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-      let id = NSUserInterfaceItemIdentifier("fileRowView")
-      return tableView.makeView(withIdentifier: id, owner: nil) as? ListRowView ?? ListRowView(id, style: .file)
-    }
+  func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+    let id = NSUserInterfaceItemIdentifier("fileRow")
+    let cell = tableView.makeView(withIdentifier: id, owner: nil) as? FileCell ?? FileCell(id)
+    cell.item = files[row]
+    return cell
+  }
 
-    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-      let id = NSUserInterfaceItemIdentifier("fileRow")
-      let cell = tableView.makeView(withIdentifier: id, owner: nil) as? FileCell ?? FileCell(id)
-      cell.change = files[row]
-      return cell
-    }
-
-    func tableViewSelectionDidChange(_ notification: Notification) {
-      guard !syncing, let table, table.selectedRow >= 0, table.selectedRow < files.count else { return }
-      onSelect(files[table.selectedRow].path)
-    }
+  func tableViewSelectionDidChange(_ notification: Notification) {
+    guard !syncing, let table, table.selectedRow >= 0, table.selectedRow < files.count else { return }
+    onSelect(files[table.selectedRow].path)
   }
 }
 
@@ -258,16 +377,16 @@ final class ListRowView: NSTableRowView {
 }
 
 private final class FileCell: NSView {
-  var change: FileChange? {
+  var item: (any FileItem)? {
     didSet {
       layoutKey = nil
-      if let change {
-        let path = change.path as NSString
+      if let item {
+        let path = item.path as NSString
         let dir = path.deletingLastPathComponent
         folder = dir.isEmpty ? "" : dir + "/"
         name = path.lastPathComponent
-        toolTip = change.oldPath.map { "\($0) → \(change.path)" } ?? change.path
-        setAccessibilityLabel(change.path)
+        toolTip = item.oldPath.map { "\($0) → \(item.path)" } ?? item.path
+        setAccessibilityLabel(item.path)
       }
       needsDisplay = true
     }
@@ -307,14 +426,14 @@ private final class FileCell: NSView {
   }
 
   override func draw(_ dirtyRect: NSRect) {
-    guard let change else { return }
+    guard let item else { return }
     let active = (superview as? ListRowView)?.active ?? false
     let h = bounds.height - 1
     let iconX = bounds.width - 10 - 16
     OcticonRenderer.draw(
-      Octicon.status(change.status),
+      item.octicon,
       in: NSRect(x: iconX, y: 5, width: 16, height: 16),
-      color: active ? Palette.selectedActiveText : Palette.status(change.status)
+      color: active ? Palette.selectedActiveText : item.statusColor
     )
     let available = max(0, iconX - 8 - 10)
     if layoutKey != available {

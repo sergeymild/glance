@@ -496,3 +496,18 @@ fn line_counts_cover_the_whole_files() {
     let last = diff.hunks.last().unwrap();
     assert_eq!(last.new_start + last.new_lines - 1, diff.new_line_count);
 }
+
+#[test]
+fn big_blob_is_too_large_in_commit_diff() {
+    let dir = init();
+    write(dir.path(), "big.txt", &vec![b'a'; 6 * 1024 * 1024]);
+    write(dir.path(), "t.txt", b"text\n");
+    let id = commit_all(dir.path(), "big", "2024-01-01T10:00:00+00:00");
+    let repo = open(&dir);
+    let diff = repo.file_diff(id.clone(), "big.txt".into()).unwrap();
+    assert!(diff.too_large && diff.is_binary);
+    assert!(diff.hunks.is_empty());
+    assert!(!repo.file_diff(id.clone(), "t.txt".into()).unwrap().too_large);
+    let stats = repo.commit_stats(id).unwrap();
+    assert_eq!((stats.additions, stats.deletions), (1, 0));
+}

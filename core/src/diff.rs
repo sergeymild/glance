@@ -3,15 +3,30 @@ use std::time::{Duration, Instant};
 use similar::{capture_diff_slices_deadline, group_diff_ops, Algorithm, ChangeTag};
 
 use crate::models::*;
+use crate::syntax;
 
 pub const LINE_DEADLINE: Duration = Duration::from_secs(1);
 const WORD_DEADLINE: Duration = Duration::from_millis(50);
 const WORD_BUDGET: Duration = Duration::from_millis(200);
 const CONTEXT: usize = 3;
 const FUNC_CONTEXT_MAX: usize = 80;
+const TOKEN_MAX_DIFF_LINES: usize = 5000;
+pub const MAX_DIFF_BYTES: u64 = 5 * 1024 * 1024;
 
 pub fn is_binary(bytes: &[u8]) -> bool {
     bytes[..bytes.len().min(8000)].contains(&0)
+}
+
+pub fn too_large_diff(path: String, old_path: Option<String>) -> FileDiff {
+    FileDiff {
+        path,
+        old_path,
+        is_binary: true,
+        too_large: true,
+        old_line_count: 0,
+        new_line_count: 0,
+        hunks: Vec::new(),
+    }
 }
 
 pub fn split_lines(text: &str) -> Vec<&str> {
@@ -39,6 +54,7 @@ fn build_file_diff_at(
             path,
             old_path,
             is_binary: true,
+            too_large: false,
             old_line_count: 0,
             new_line_count: 0,
             hunks: Vec::new(),
@@ -92,6 +108,7 @@ fn build_file_diff_at(
                     new_no,
                     text: text.to_string(),
                     highlights: Vec::new(),
+                    tokens: Vec::new(),
                     no_newline,
                 });
             }
@@ -119,13 +136,40 @@ fn build_file_diff_at(
             lines,
         });
     }
+    add_tokens(&path, &mut hunks, &old_text, &new_text);
     FileDiff {
         path,
         old_path,
         is_binary: false,
+        too_large: false,
         old_line_count: old_lines.len() as u32,
         new_line_count: new_lines.len() as u32,
         hunks,
+    }
+}
+
+fn add_tokens(path: &str, hunks: &mut [Hunk], old_text: &str, new_text: &str) {
+    let total: usize = hunks.iter().map(|h| h.lines.len()).sum();
+    if total == 0 || total > TOKEN_MAX_DIFF_LINES || !syntax::supports(path) {
+        return;
+    }
+    let all = || hunks.iter().flat_map(|h| h.lines.iter());
+    let want_old = all().any(|l| l.kind == LineKind::Removed);
+    let want_new = all().any(|l| l.kind != LineKind::Removed);
+    let old = if want_old { syntax::highlight(path, old_text) } else { None };
+    let new = if want_new { syntax::highlight(path, new_text) } else { None };
+    for line in hunks.iter_mut().flat_map(|h| h.lines.iter_mut()) {
+        let (side, number) = match line.kind {
+            LineKind::Removed => (&old, line.old_no),
+            _ => (&new, line.new_no),
+        };
+        let found = side
+            .as_ref()
+            .zip(number)
+            .and_then(|(lines, n)| lines.get(n as usize - 1));
+        if let Some(tokens) = found {
+            line.tokens = tokens.clone();
+        }
     }
 }
 
@@ -293,6 +337,7 @@ mod tests {
             new_no: None,
             text: text.to_string(),
             highlights: Vec::new(),
+            tokens: Vec::new(),
             no_newline: false,
         };
         vec![
@@ -331,6 +376,7 @@ mod tests {
             new_no: None,
             text: text.to_string(),
             highlights: Vec::new(),
+            tokens: Vec::new(),
             no_newline: false,
         };
         let mut lines = vec![

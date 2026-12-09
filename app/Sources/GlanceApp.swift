@@ -21,6 +21,39 @@ struct GlanceApp: App {
         Divider()
         Button("Import from GitHub Desktop") { model.importFromDesktop() }
       }
+      CommandGroup(before: .sidebar) {
+        Button("Changes") { model.selectTab(.changes) }
+          .keyboardShortcut("1")
+        Button("History") { model.selectTab(.history) }
+          .keyboardShortcut("2")
+        Button("Show Branches") { model.git.toggleBranches() }
+          .keyboardShortcut("b")
+          .disabled(model.repo == nil)
+        Divider()
+      }
+      CommandMenu("Repository") {
+        Button("Push") { model.git.run(.push) }
+          .keyboardShortcut("p")
+          .disabled(!model.git.canSync)
+        Button("Pull") { model.git.run(.pull) }
+          .keyboardShortcut("p", modifiers: [.command, .shift])
+          .disabled(!model.git.canSync)
+        Button("Fetch") { model.git.run(.fetch) }
+          .keyboardShortcut("t", modifiers: [.command, .shift])
+          .disabled(!model.git.canSync)
+        Button("Refresh") { model.refresh() }
+          .keyboardShortcut("r")
+          .disabled(model.repo == nil)
+        Divider()
+        Button("Open in \(Terminal.name)") { model.openInTerminal() }
+          .keyboardShortcut("`", modifiers: .control)
+          .disabled(model.repo == nil)
+        Button("Show in Finder") { model.showInFinder() }
+          .keyboardShortcut("f", modifiers: [.command, .shift])
+          .disabled(model.repo == nil)
+        Button("Copy Path") { model.copyPath() }
+          .disabled(model.repo == nil)
+      }
     }
   }
 }
@@ -38,6 +71,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       break
     }
     report("core=\(coreVersion())")
+  }
+
+  func applicationDidFinishLaunching(_ notification: Notification) {
+    guard LaunchArgs.current.dumpMenu else { return }
+    Task {
+      try? await Task.sleep(for: .seconds(2))
+      MenuDump.run()
+    }
   }
 
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

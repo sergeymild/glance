@@ -9,7 +9,7 @@ use gix::revision::walk::Sorting;
 use gix::traverse::commit::simple::CommitTimeOrder;
 use gix::ObjectId;
 
-use crate::diff::build_file_diff;
+use crate::diff::{build_file_diff, too_large_diff, MAX_DIFF_BYTES};
 use crate::error::{err, fail, CoreError};
 use crate::models::*;
 
@@ -41,7 +41,7 @@ struct State {
 
 #[derive(uniffi::Object)]
 pub struct Repo {
-    inner: gix::ThreadSafeRepository,
+    pub(crate) inner: gix::ThreadSafeRepository,
     name: String,
     state: Mutex<State>,
 }
@@ -201,6 +201,13 @@ pub fn commit_changes(
     Ok(changes)
 }
 
+pub fn blob_size(repo: &gix::Repository, id: ObjectId, mode: EntryMode) -> u64 {
+    if mode.is_commit() || id.is_empty_blob() {
+        return 0;
+    }
+    repo.find_header(id).map(|h| h.size()).unwrap_or(0)
+}
+
 pub fn blob_bytes(
     repo: &gix::Repository,
     id: ObjectId,
@@ -221,7 +228,7 @@ fn walk_target(skip: usize, want: usize, known: usize) -> usize {
 }
 
 impl Repo {
-    fn local(&self) -> gix::Repository {
+    pub(crate) fn local(&self) -> gix::Repository {
         let mut repo = self.inner.to_thread_local();
         limit_caches(&mut repo, OBJECT_CACHE, PACK_CACHE);
         repo
@@ -240,6 +247,10 @@ impl Repo {
         let changes = Arc::new(commit_changes(repo, commit, true)?);
         self.lock().changes = Some((commit.id, changes.clone()));
         Ok(changes)
+    }
+
+    pub(crate) fn reset(&self) {
+        *self.lock() = State::default();
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -288,7 +299,7 @@ impl Repo {
         Ok(slice(&state.walk.ids, skip, want))
     }
 
-    fn find_commit<'r>(
+    pub(crate) fn find_commit<'r>(
         &self,
         repo: &'r gix::Repository,
         id: &str,
@@ -405,6 +416,11 @@ impl Repo {
             .iter()
             .find(|c| c.path == path)
             .ok_or_else(|| fail(format!("{path} is not changed in {id}")))?;
+        let largest = blob_size(&repo, change.old_id, change.old_mode)
+            .max(blob_size(&repo, change.new_id, change.new_mode));
+        if largest > MAX_DIFF_BYTES {
+            return Ok(too_large_diff(change.path.clone(), change.old_path.clone()));
+        }
         let old = blob_bytes(&repo, change.old_id, change.old_mode)?;
         let new = blob_bytes(&repo, change.new_id, change.new_mode)?;
         Ok(build_file_diff(change.path.clone(), change.old_path.clone(), &old, &new))

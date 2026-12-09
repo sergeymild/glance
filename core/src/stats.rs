@@ -2,10 +2,10 @@ use similar::{capture_diff_slices_deadline, Algorithm, DiffOp};
 
 use std::time::Instant;
 
-use crate::diff::{is_binary, split_lines, LINE_DEADLINE};
+use crate::diff::{is_binary, split_lines, LINE_DEADLINE, MAX_DIFF_BYTES};
 use crate::error::CoreError;
 use crate::models::CommitStats;
-use crate::repo::{blob_bytes, limit_caches, Change};
+use crate::repo::{blob_bytes, blob_size, limit_caches, Change};
 
 const PARALLEL_FROM: usize = 32;
 
@@ -57,6 +57,11 @@ fn count_slice(
             || change.old_mode.is_commit()
             || change.new_mode.is_commit()
         {
+            continue;
+        }
+        let largest = blob_size(repo, change.old_id, change.old_mode)
+            .max(blob_size(repo, change.new_id, change.new_mode));
+        if largest > MAX_DIFF_BYTES {
             continue;
         }
         let old = blob_bytes(repo, change.old_id, change.old_mode)?;
