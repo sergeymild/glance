@@ -26,4 +26,7 @@ xcodebuild \
   -quiet \
   build
 
-echo "$root/.build/xcode/Build/Products/Release/Glance.app"
+product="$root/.build/xcode/Build/Products/Release/Glance.app"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$product" 2>/dev/null || true
+touch "$root/.build/.metadata_never_index"
+echo "$product"
