@@ -30,10 +30,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-export PATH="$HOME/.cargo/bin:$PATH"
-export MACOSX_DEPLOYMENT_TARGET="26.0"
-export CARGO_TARGET_DIR="$root/.build/cargo"
-export CARGO_HOME="$(cd "${CARGO_HOME:-$HOME/.cargo}" && pwd -P)"
+source "$root/script/cargo-env.sh"
 
 echo "== core read paths =="
 GLANCE_PERF_DIR="$fixtures" cargo test --release \

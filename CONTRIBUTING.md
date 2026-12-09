@@ -30,11 +30,10 @@ builds the core, generates the Xcode project and builds the Release app into `.b
 
 installs it into `/Applications`.
 
-Core tests run with the same environment `script/build-core.sh` sets up:
+Core tests run with the same environment as the build (`script/cargo-env.sh`):
 
 ```sh
-CARGO_TARGET_DIR="$PWD/.build/cargo" MACOSX_DEPLOYMENT_TARGET=26.0 \
-  cargo test --manifest-path core/Cargo.toml --target aarch64-apple-darwin
+./script/test-core.sh
 ```
 
 ## Testing the app

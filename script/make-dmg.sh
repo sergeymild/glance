@@ -25,7 +25,6 @@ fi
 
 app="$root/.build/xcode/Build/Products/Release/Glance.app"
 if $build; then
-  export RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$(cd "$HOME" && pwd -P)=~"
   app="$(bash "$root/script/build-app.sh" | tee /dev/stderr | tail -n 1)"
 fi
 if [ ! -d "$app" ]; then

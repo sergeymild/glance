@@ -1,0 +1,6 @@
+target="aarch64-apple-darwin"
+export PATH="$HOME/.cargo/bin:$PATH"
+export MACOSX_DEPLOYMENT_TARGET="26.0"
+export CARGO_TARGET_DIR="$root/.build/cargo"
+export CARGO_HOME="$(cd "${CARGO_HOME:-$HOME/.cargo}" && pwd -P)"
+export RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$(cd "$HOME" && pwd -P)=~"

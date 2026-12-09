@@ -163,8 +163,7 @@ builds, ad-hoc signs and packs `dist/Glance-<version>.dmg`, then prints its path
 Core tests:
 
 ```sh
-CARGO_TARGET_DIR="$PWD/.build/cargo" MACOSX_DEPLOYMENT_TARGET=26.0 \
-  cargo test --manifest-path core/Cargo.toml --target aarch64-apple-darwin
+./script/test-core.sh
 ```
 
 ## Performance budgets
