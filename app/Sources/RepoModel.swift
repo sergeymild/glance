@@ -105,6 +105,37 @@ final class RepoModel {
     }
   }
 
+  func open(url: URL) {
+    guard url.scheme == "glance",
+          let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+          let raw = items.first(where: { $0.name == "path" })?.value
+    else {
+      report("url: ignored \(url.absoluteString)")
+      return
+    }
+    start()
+    let path = Self.repositoryRoot(of: RepositoryList.normalize(raw))
+    if let tab = items.first(where: { $0.name == "tab" })?.value.flatMap(RepoTab.init(rawValue:)) {
+      tabs[path] = tab
+      if path == self.path {
+        selectTab(tab)
+      }
+    }
+    report("url: open \(path)")
+    open(path: path, started: .now)
+  }
+
+  private nonisolated static func repositoryRoot(of path: String) -> String {
+    var url = URL(fileURLWithPath: path)
+    while url.path != "/" {
+      if FileManager.default.fileExists(atPath: url.appending(path: ".git").path) {
+        return url.path
+      }
+      url.deleteLastPathComponent()
+    }
+    return path
+  }
+
   func showPicker() {
     guard !pickerShown else { return }
     pickerOpenStart = .now

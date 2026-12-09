@@ -10,6 +10,7 @@ struct GlanceApp: App {
     Window("Glance", id: "main") {
       ContentView(model: model)
         .task { model.start() }
+        .onOpenURL { model.open(url: $0) }
     }
     .defaultSize(width: 1440, height: 900)
     .commands {

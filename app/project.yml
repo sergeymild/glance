@@ -24,6 +24,7 @@ targets:
         PRODUCT_NAME: Glance
         PRODUCT_BUNDLE_IDENTIFIER: org.golishnikov.glance
         GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: Info.plist
         INFOPLIST_KEY_CFBundleDisplayName: Glance
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
