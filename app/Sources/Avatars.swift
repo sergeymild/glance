@@ -1,7 +1,6 @@
 import AppKit
 import CryptoKit
 import ImageIO
-import SwiftUI
 import UniformTypeIdentifiers
 
 struct Person: Sendable, Hashable {
@@ -237,30 +236,5 @@ final class AvatarStore {
       kCGImageSourceShouldCacheImmediately: true,
     ]
     return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-  }
-}
-
-struct Avatar: View {
-  let person: Person
-  let size: CGFloat
-  @State private var image: NSImage?
-
-  init(person: Person, size: CGFloat) {
-    self.person = person
-    self.size = size
-    _image = State(initialValue: AvatarStore.shared.cached(person.email))
-  }
-
-  var body: some View {
-    Image(nsImage: image ?? AvatarStore.shared.placeholder(person))
-      .resizable()
-      .interpolation(.high)
-      .frame(width: size, height: size)
-      .clipShape(Circle())
-      .task(id: person.email) {
-        image = AvatarStore.shared.cached(person.email)
-        guard image == nil else { return }
-        image = await AvatarStore.shared.load(person.email)
-      }
   }
 }

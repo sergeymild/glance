@@ -24,10 +24,11 @@ final class ChangesModel {
   @ObservationIgnored private var openStart: ContinuousClock.Instant?
   @ObservationIgnored private var refreshStart: ContinuousClock.Instant?
   @ObservationIgnored private var shownReported = false
+  @ObservationIgnored private var diffReported = false
   @ObservationIgnored private var diffTask: Task<Void, Never>?
   @ObservationIgnored private var lastDiff: FileDiff?
 
-  static let workdirId = "workdir"
+  nonisolated static let workdirId = "workdir"
   private static let latency: TimeInterval = 0.3
 
   var visible: [WorkingChange] {
@@ -39,7 +40,17 @@ final class ChangesModel {
     return changes.first { $0.path == selectedPath }
   }
 
-  func attach(_ repo: Repo?, filter: StatusFilter = [], started: ContinuousClock.Instant? = nil) {
+  nonisolated static func firstPath(_ list: [WorkingChange], filter: StatusFilter, wanted: String?) -> String? {
+    let shown = filter.isEmpty ? list : list.filter { StatusKind($0.status).map(filter.contains) ?? true }
+    return wanted.flatMap { w in shown.contains { $0.path == w } ? w : nil } ?? shown.first?.path
+  }
+
+  func attach(
+    _ repo: Repo?,
+    filter: StatusFilter = [],
+    started: ContinuousClock.Instant? = nil,
+    prefetched: ChangesPrefetch? = nil
+  ) {
     stop()
     self.filter = filter
     diffTask?.cancel()
@@ -58,8 +69,12 @@ final class ChangesModel {
     refreshStart = nil
     openStart = started
     guard let repo else { return }
-    load()
-    watch(repo)
+    if let prefetched {
+      apply(prefetched.result, first: prefetched.first)
+    } else {
+      load()
+    }
+    watch(repo, since: prefetched?.eventId)
   }
 
   func stop() {
@@ -110,6 +125,7 @@ final class ChangesModel {
       if !shownReported {
         shownReported = true
         report("first-changes-ms=\(Timing.msSinceStart())")
+        UICapture.schedule()
       }
     }
     if let start = refreshStart {
@@ -118,14 +134,25 @@ final class ChangesModel {
     }
   }
 
-  private func watch(_ repo: Repo) {
+  func diffShown() {
+    guard !diffReported else { return }
+    diffReported = true
+    report("first-diff-ms=\(Timing.msSinceStart())")
+  }
+
+  private func watch(_ repo: Repo, since: FSEventStreamEventId?) {
     let gitDir = repo.gitDir()
     let commonDir = repo.commonDir()
     let paths = [repo.workdir(), gitDir, commonDir].compactMap { $0 }
     let ignored = [gitDir, commonDir].flatMap { ["\($0)/objects", "\($0)/logs"] }
     watchedWorkdir = repo.workdir().map(RepoWatcher.resolve)
     watchedGitDirs = [gitDir, commonDir].compactMap { $0 }.map(RepoWatcher.resolve)
-    watcher = RepoWatcher(paths: paths, ignored: ignored, latency: Self.latency) { [weak self] changed in
+    watcher = RepoWatcher(
+      paths: paths,
+      ignored: ignored,
+      latency: Self.latency,
+      since: since ?? FSEventStreamEventId(kFSEventStreamEventIdSinceNow)
+    ) { [weak self] changed in
       self?.changed(changed)
     }
   }
@@ -169,7 +196,7 @@ final class ChangesModel {
     }
   }
 
-  private func apply(_ result: Result<[WorkingChange], any Error>) {
+  private func apply(_ result: Result<[WorkingChange], any Error>, first: ChangesPrefetch.First? = nil) {
     switch result {
     case .success(let list):
       error = nil
@@ -185,10 +212,16 @@ final class ChangesModel {
         loadDiff()
       } else {
         let wanted = selectedPath == nil ? LaunchArgs.current.file : nil
-        selectedPath = wanted.flatMap { w in shown.contains { $0.path == w } ? w : nil } ?? shown.first?.path
-        lastDiff = nil
+        selectedPath = Self.firstPath(list, filter: filter, wanted: wanted)
         diffError = nil
-        loadDiff()
+        if let first, first.path == selectedPath {
+          diffTask?.cancel()
+          lastDiff = first.file
+          diff = first.doc
+        } else {
+          lastDiff = nil
+          loadDiff()
+        }
       }
     case .failure(let failure):
       changes = []

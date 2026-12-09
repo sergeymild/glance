@@ -7,7 +7,13 @@ final class RepoWatcher {
   private let ignored: [String]
   private let onChange: @MainActor ([String]) -> Void
 
-  init(paths: [String], ignored: [String], latency: TimeInterval, onChange: @escaping @MainActor ([String]) -> Void) {
+  init(
+    paths: [String],
+    ignored: [String],
+    latency: TimeInterval,
+    since: FSEventStreamEventId = FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
+    onChange: @escaping @MainActor ([String]) -> Void
+  ) {
     self.ignored = ignored.map(Self.resolve)
     self.onChange = onChange
     let roots = Self.roots(paths.map(Self.resolve))
@@ -33,7 +39,7 @@ final class RepoWatcher {
       },
       &context,
       roots as CFArray,
-      FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
+      since,
       latency,
       flags
     ) else { return }

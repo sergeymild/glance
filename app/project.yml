@@ -19,6 +19,8 @@ targets:
     sources:
       - path: Sources
       - path: Assets.xcassets
+      - path: Resources/Themes
+        type: folder
     settings:
       base:
         PRODUCT_NAME: Glance

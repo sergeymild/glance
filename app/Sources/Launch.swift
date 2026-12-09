@@ -17,10 +17,16 @@ struct LaunchArgs {
   var filter: StatusFilter = []
   var allowFetch = false
   var dumpMenu = false
+  var snapshot: String?
+  var dumpAx: String?
   var checkout: String?
   var syncOp: SyncOp?
+  var theme: String?
+  var themeSwitch: String?
   var tab: RepoTab?
   var expand = 0
+  var collapse: String?
+  var fullFile = false
 
   static let current = parse(CommandLine.arguments)
 
@@ -51,8 +57,18 @@ struct LaunchArgs {
         result.switchRepo = value.map { ($0 as NSString).expandingTildeInPath }
       case "--tab":
         result.tab = value.flatMap(RepoTab.init(rawValue:))
+      case "--collapse":
+        result.collapse = value
+      case "--snapshot":
+        result.snapshot = value.map { ($0 as NSString).expandingTildeInPath }
+      case "--dump-ax":
+        result.dumpAx = value.map { ($0 as NSString).expandingTildeInPath }
       case "--repo-search":
         result.repoSearch = value
+      case "--theme":
+        result.theme = value
+      case "--theme-switch":
+        result.themeSwitch = value
       case "--checkout":
         result.checkout = value
       case "--filter":
@@ -83,6 +99,10 @@ struct LaunchArgs {
         continue
       case "--allow-fetch":
         result.allowFetch = true
+        i += 1
+        continue
+      case "--full-file":
+        result.fullFile = true
         i += 1
         continue
       case "--dump-menu":

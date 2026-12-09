@@ -25,7 +25,9 @@ struct RepositoryItem: Identifiable, Equatable {
 final class RepositoryList {
   private(set) var items: [RepositoryItem] = []
   private(set) var loaded = false
+  private(set) var dirty: Set<String> = []
 
+  @ObservationIgnored private var dirtyTask: Task<Void, Never>?
   @ObservationIgnored private var entries: [RepositoryEntry] = []
   @ObservationIgnored private var saveTask: Task<Void, Never>?
   @ObservationIgnored private var generation = 0
@@ -36,6 +38,8 @@ final class RepositoryList {
       ?? URL.applicationSupportDirectory.appending(path: "Glance")
     file = dir.appending(path: "repositories.json")
   }
+
+  private static let dirtyLimit = 4
 
   nonisolated static func normalize(_ path: String) -> String {
     URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL.path
@@ -106,6 +110,41 @@ final class RepositoryList {
     rebuild()
   }
 
+  func loadDirty(skipping current: String?) {
+    let paths = items.map(\.path).filter { $0 != current }
+    dirtyTask?.cancel()
+    dirtyTask = Task {
+      await withTaskGroup(of: (String, Bool).self) { group in
+        var next = 0
+        func enqueue() {
+          guard next < paths.count else { return }
+          let path = paths[next]
+          next += 1
+          group.addTask {
+            (path, await Self.changed(path))
+          }
+        }
+        for _ in 0..<Self.dirtyLimit {
+          enqueue()
+        }
+        for await (path, changed) in group {
+          guard !Task.isCancelled else { return }
+          enqueue()
+          if changed {
+            dirty.insert(path)
+          } else {
+            dirty.remove(path)
+          }
+        }
+      }
+    }
+  }
+
+  @concurrent
+  private nonisolated static func changed(_ path: String) async -> Bool {
+    (try? hasChanges(path: path)) ?? false
+  }
+
   func add(_ path: String) {
     let path = Self.normalize(path)
     guard !contains(path) else {
@@ -119,8 +158,14 @@ final class RepositoryList {
     }
   }
 
+  func cancelDirty() {
+    dirtyTask?.cancel()
+    dirtyTask = nil
+  }
+
   func remove(_ path: String) {
     generation += 1
+    dirty.remove(path)
     entries.removeAll { $0.path == path || $0.parent == path }
     rebuild()
     save()

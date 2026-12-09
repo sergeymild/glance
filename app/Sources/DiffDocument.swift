@@ -53,6 +53,7 @@ struct DiffDocument: Sendable {
   private(set) var columns = 0
   private(set) var digits = 3
   private let bottom: Bool
+  private(set) var isFull = false
 
   init(_ diff: FileDiff, commitId: String, path: String, repo: Repo? = nil, rev: String? = nil) {
     self.commitId = commitId
@@ -144,6 +145,84 @@ struct DiffDocument: Sendable {
     layout()
   }
 
+  static let maxFullFileLines = 20_000
+
+  var fullFileTooLarge: Bool {
+    total > Self.maxFullFileLines
+  }
+
+  var canFill: Bool {
+    !isFull && !tooLarge && !fullFileTooLarge && !isBinary && source != nil && !hunks.isEmpty
+  }
+
+  private func matches(_ lines: [HighlightedLine]) -> Bool {
+    hunks.allSatisfy { hunk in
+      hunk.lines.allSatisfy { line in
+        guard line.kind != .removed, let newNo = line.newNo else { return true }
+        let index = Int(newNo) - 1
+        return lines.indices.contains(index) && lines[index].text == line.text
+      }
+    }
+  }
+
+  mutating func fill(lines: [HighlightedLine], total: UInt32) {
+    guard canFill, total > 0, lines.count == Int(total), matches(lines) else { return }
+    let highlighted = hunks.contains { $0.lines.contains { !$0.tokens.isEmpty } }
+    var result: [DiffLine] = []
+    result.reserveCapacity(lines.count + 64)
+    var oldNext = 1
+    var newNext = 1
+    func context(_ count: Int) {
+      for _ in 0..<max(0, count) where newNext <= lines.count {
+        let line = lines[newNext - 1]
+        result.append(
+          DiffLine(
+            kind: .context,
+            oldNo: UInt32(oldNext),
+            newNo: UInt32(newNext),
+            text: line.text,
+            highlights: [],
+            tokens: highlighted ? line.tokens : [],
+            noNewline: line.noNewline
+          )
+        )
+        oldNext += 1
+        newNext += 1
+      }
+    }
+    for hunk in hunks {
+      guard let first = hunk.lines.first else { continue }
+      if let newNo = first.newNo {
+        context(Int(newNo) - newNext)
+      } else if let oldNo = first.oldNo {
+        context(Int(oldNo) - oldNext)
+      }
+      for line in hunk.lines {
+        result.append(line)
+        if let oldNo = line.oldNo {
+          oldNext = Int(oldNo) + 1
+        }
+        if let newNo = line.newNo {
+          newNext = Int(newNo) + 1
+        }
+      }
+    }
+    context(lines.count - newNext + 1)
+    hunks = [
+      Hunk(
+        header: "",
+        oldStart: 1,
+        oldLines: UInt32(oldNext - 1),
+        newStart: 1,
+        newLines: UInt32(lines.count),
+        lines: result
+      )
+    ]
+    self.total = lines.count
+    isFull = true
+    layout()
+  }
+
   private static func merge(_ a: Hunk, _ b: Hunk) -> Hunk {
     Hunk(
       header: "",
@@ -166,8 +245,10 @@ struct DiffDocument: Sendable {
     var maxNo: UInt32 = 0
     var previous: Hunk?
     for (index, hunk) in hunks.enumerated() {
-      rows.append(.hunk(hunk.header, Self.expansion(hunk, previous), index))
-      columns = max(columns, hunk.header.utf16.count)
+      if !isFull {
+        rows.append(.hunk(hunk.header, Self.expansion(hunk, previous), index))
+        columns = max(columns, hunk.header.utf16.count)
+      }
       maxNo = max(maxNo, hunk.oldStart + hunk.oldLines, hunk.newStart + hunk.newLines)
       for line in hunk.lines {
         rows.append(.line(line))
@@ -176,7 +257,7 @@ struct DiffDocument: Sendable {
       }
       previous = hunk
     }
-    if bottom, let last = hunks.last, Int(last.newStart + last.newLines) - 1 < total {
+    if !isFull, bottom, let last = hunks.last, Int(last.newStart + last.newLines) - 1 < total {
       rows.append(.hunk("", .down, hunks.count - 1))
     }
     self.rows = rows

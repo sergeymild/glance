@@ -1,77 +1,11 @@
 import AppKit
-import SwiftUI
-
-struct FilePane: View {
-  @Bindable var model: RepoModel
-  let detail: CommitDetail
-
-  var body: some View {
-    let visible = model.historyFilter.apply(detail.files)
-    VStack(spacing: 0) {
-      FilterHeader(
-        files: detail.files,
-        visible: visible.count,
-        kinds: StatusKind.committed,
-        filter: model.historyFilter,
-        loaded: true,
-        countId: "commit.fileCount",
-        shown: $model.filterShown,
-        onChange: { model.setHistoryFilter($0) }
-      )
-      if visible.isEmpty && !detail.files.isEmpty {
-        NoMatches()
-      } else {
-        FileListView(
-          listId: detail.id,
-          revision: model.historyFilter.mask,
-          files: visible,
-          selectedPath: model.selectedPath,
-          onSelect: { model.selectFile($0) },
-          onShown: { model.fileListShown() }
-        )
-      }
-    }
-    .background(Color(nsColor: Palette.background))
-  }
-}
-
-struct NoMatches: View {
-  var body: some View {
-    Text("No files match the filter")
-      .font(.system(size: 12))
-      .foregroundStyle(Color(nsColor: Palette.secondaryText))
-      .multilineTextAlignment(.center)
-      .padding(10)
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .background(Color(nsColor: Palette.background))
-  }
-}
-
-struct PaneHeader<Content: View>: View {
-  let border: NSColor
-  @ViewBuilder let content: Content
-
-  var body: some View {
-    VStack(spacing: 0) {
-      HStack(spacing: 0) {
-        content
-      }
-      .font(.system(size: 12))
-      .padding(.horizontal, 10)
-      .frame(height: 29)
-      .frame(maxWidth: .infinity)
-      .background(Color(nsColor: Palette.header))
-      Color(nsColor: border)
-        .frame(height: 1)
-    }
-  }
-}
 
 @MainActor
 protocol FileItem {
   var path: String { get }
   var oldPath: String? { get }
   var octicon: Octicon { get }
+  var badge: StatusBadge { get }
   var statusColor: NSColor { get }
   var statusName: String { get }
   var renamed: Bool { get }
@@ -81,6 +15,10 @@ protocol FileItem {
 extension FileChange: FileItem {
   var octicon: Octicon {
     Octicon.status(status)
+  }
+
+  var badge: StatusBadge {
+    StatusBadge(status)
   }
 
   var statusColor: NSColor {
@@ -105,6 +43,10 @@ extension WorkingChange: FileItem {
     Octicon.status(status)
   }
 
+  var badge: StatusBadge {
+    StatusBadge(status)
+  }
+
   var statusColor: NSColor {
     Palette.status(status)
   }
@@ -122,75 +64,6 @@ extension WorkingChange: FileItem {
   }
 }
 
-struct FileListView<Item: FileItem>: NSViewRepresentable {
-  let listId: String
-  var revision = 0
-  let files: [Item]
-  let selectedPath: String?
-  var tableId = "commit.fileList"
-  let onSelect: @MainActor (String) -> Void
-  let onShown: @MainActor () -> Void
-
-  func makeCoordinator() -> FileListCoordinator {
-    FileListCoordinator()
-  }
-
-  func makeNSView(context: Context) -> NSScrollView {
-    let table = FocusTable()
-    table.headerView = nil
-    table.style = .plain
-    table.rowHeight = 29
-    table.intercellSpacing = .zero
-    table.usesAutomaticRowHeights = false
-    table.allowsEmptySelection = true
-    table.backgroundColor = Palette.background
-    table.gridStyleMask = []
-    table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
-    let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("file"))
-    column.resizingMask = .autoresizingMask
-    table.addTableColumn(column)
-    table.dataSource = context.coordinator
-    table.delegate = context.coordinator
-    table.setAccessibilityIdentifier(tableId)
-    let scroll = NSScrollView()
-    scroll.documentView = table
-    scroll.hasVerticalScroller = true
-    scroll.autohidesScrollers = true
-    scroll.drawsBackground = true
-    scroll.backgroundColor = Palette.background
-    context.coordinator.table = table
-    return scroll
-  }
-
-  func updateNSView(_ nsView: NSScrollView, context: Context) {
-    let c = context.coordinator
-    c.onSelect = onSelect
-    if c.listId != listId {
-      c.listId = listId
-      c.revision = revision
-      c.files = files
-      c.table?.reloadData()
-      c.table?.scrollRowToVisible(0)
-      c.select(selectedPath)
-      DispatchQueue.main.async {
-        onShown()
-        c.focusOnce()
-      }
-      return
-    }
-    if c.revision != revision {
-      c.revision = revision
-      c.apply(files)
-      c.select(selectedPath)
-      DispatchQueue.main.async {
-        onShown()
-      }
-      return
-    }
-    c.select(selectedPath)
-  }
-}
-
 @MainActor
 final class FileListCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
   weak var table: NSTableView?
@@ -198,9 +71,77 @@ final class FileListCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
   var revision = 0
   var files: [any FileItem] = []
   var onSelect: @MainActor (String) -> Void = { _ in }
+  let sidebar: Bool
   private var syncing = false
   private static var focused = false
   private static let maxStepChanges = 1000
+
+  init(sidebar: Bool = false) {
+    self.sidebar = sidebar
+    super.init()
+  }
+
+  func makeScroll(tableId: String) -> NSScrollView {
+    let table = FocusTable()
+    table.headerView = nil
+    table.style = .plain
+    table.rowHeight = 30
+    table.intercellSpacing = .zero
+    table.usesAutomaticRowHeights = false
+    table.allowsEmptySelection = true
+    table.backgroundColor = sidebar ? .clear : Palette.background
+    table.focusRingType = .none
+    table.gridStyleMask = []
+    table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+    let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("file"))
+    column.resizingMask = .autoresizingMask
+    table.addTableColumn(column)
+    table.dataSource = self
+    table.delegate = self
+    table.setAccessibilityIdentifier(tableId)
+    let scroll = NSScrollView()
+    scroll.documentView = table
+    scroll.hasVerticalScroller = true
+    scroll.autohidesScrollers = true
+    scroll.drawsBackground = !sidebar
+    scroll.backgroundColor = Palette.background
+    self.table = table
+    return scroll
+  }
+
+  func update(
+    listId: String,
+    revision: Int,
+    files: [any FileItem],
+    selectedPath: String?,
+    onSelect: @escaping @MainActor (String) -> Void,
+    onShown: @escaping @MainActor () -> Void
+  ) {
+    self.onSelect = onSelect
+    if self.listId != listId {
+      self.listId = listId
+      self.revision = revision
+      self.files = files
+      table?.reloadData()
+      table?.scrollRowToVisible(0)
+      select(selectedPath)
+      DispatchQueue.main.async {
+        onShown()
+        self.focusOnce()
+      }
+      return
+    }
+    if self.revision != revision {
+      self.revision = revision
+      apply(files)
+      select(selectedPath)
+      DispatchQueue.main.async {
+        onShown()
+      }
+      return
+    }
+    select(selectedPath)
+  }
 
   func focusOnce() {
     guard !Self.focused, let table, let window = table.window else { return }
@@ -275,8 +216,9 @@ final class FileListCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
   }
 
   func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-    let id = NSUserInterfaceItemIdentifier("fileRowView")
-    return tableView.makeView(withIdentifier: id, owner: nil) as? ListRowView ?? ListRowView(id, style: .file)
+    let id = NSUserInterfaceItemIdentifier(sidebar ? "sidebarFileRowView" : "fileRowView")
+    return tableView.makeView(withIdentifier: id, owner: nil) as? ListRowView
+      ?? ListRowView(id, style: sidebar ? .sidebarFile : .file)
   }
 
   func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -294,7 +236,35 @@ final class FileListCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
 
 final class FocusTable: NSTableView {
   var focused: Bool {
-    window?.firstResponder === self
+    window?.isKeyWindow == true && window?.firstResponder === self
+  }
+
+  override func layout() {
+    super.layout()
+    sizeLastColumnToFit()
+  }
+
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    NotificationCenter.default.removeObserver(self)
+    guard let window else { return }
+    if let clip = enclosingScrollView?.contentView {
+      clip.postsBoundsChangedNotifications = true
+      NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: clip)
+    }
+    for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+      NotificationCenter.default.addObserver(self, selector: #selector(keyChanged), name: name, object: window)
+    }
+  }
+
+  @objc private func scrolled(_ notification: Notification) {
+    enumerateAvailableRowViews { rowView, _ in
+      (rowView as? ListRowView)?.refreshHover()
+    }
+  }
+
+  @objc private func keyChanged(_ notification: Notification) {
+    refreshRows()
   }
 
   override func becomeFirstResponder() -> Bool {
@@ -320,10 +290,12 @@ final class FocusTable: NSTableView {
 final class ListRowView: NSTableRowView {
   enum Style {
     case file
+    case sidebarFile
     case commit
   }
 
   let style: Style
+  private var hovered = false
 
   init(_ id: NSUserInterfaceItemIdentifier, style: Style) {
     self.style = style
@@ -347,8 +319,51 @@ final class ListRowView: NSTableRowView {
     }
   }
 
+  var inset: CGFloat {
+    style == .file ? 8 : 10
+  }
+
   var active: Bool {
-    style == .file && isSelected && ((superview as? FocusTable)?.focused ?? false)
+    isSelected && ((superview as? FocusTable)?.focused ?? false)
+  }
+
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    for area in trackingAreas {
+      removeTrackingArea(area)
+    }
+    addTrackingArea(
+      NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+    )
+  }
+
+  func refreshHover() {
+    var next = false
+    if let window {
+      next = bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
+    }
+    guard next != hovered else { return }
+    hovered = next
+    needsDisplay = true
+  }
+
+  override func mouseEntered(with event: NSEvent) {
+    refreshHover()
+  }
+
+  override func mouseExited(with event: NSEvent) {
+    refreshHover()
+  }
+
+  override func viewDidMoveToSuperview() {
+    super.viewDidMoveToSuperview()
+    refreshHover()
+  }
+
+  override func prepareForReuse() {
+    super.prepareForReuse()
+    hovered = false
+    needsDisplay = true
   }
 
   override func drawBackground(in dirtyRect: NSRect) {
@@ -362,31 +377,137 @@ final class ListRowView: NSTableRowView {
 
   override func draw(_ dirtyRect: NSRect) {
     drawBackground(in: dirtyRect)
-    let h = bounds.height
-    if isSelected {
-      let fill: NSColor = switch style {
-      case .file: active ? Palette.selectedActive : Palette.selected
-      case .commit: Palette.sidebarSelected
-      }
-      fill.setFill()
-      NSRect(x: 0, y: 0, width: bounds.width, height: h - 1).fill()
+    drawRow()
+  }
+
+  private func drawRow() {
+    let rect = NSRect(x: inset, y: 0, width: bounds.width - inset * 2, height: bounds.height)
+    let path = NSBezierPath(roundedRect: rect, xRadius: Metrics.rowRadius, yRadius: Metrics.rowRadius)
+    if active {
+      Theme.rowSelectedFocused.setFill()
+      path.fill()
+    } else if isSelected, style != .file {
+      NSGraphicsContext.saveGraphicsState()
+      let shadow = NSShadow()
+      shadow.shadowColor = Self.shadow
+      shadow.shadowOffset = NSSize(width: 0, height: -1)
+      shadow.shadowBlurRadius = 2
+      shadow.set()
+      Theme.rowSelected.setFill()
+      path.fill()
+      NSGraphicsContext.restoreGraphicsState()
+      let line = NSBezierPath(roundedRect: rect.insetBy(dx: 0.25, dy: 0.25), xRadius: Metrics.rowRadius - 0.25, yRadius: Metrics.rowRadius - 0.25)
+      line.lineWidth = 0.5
+      Theme.rowSelectedBorder.setStroke()
+      line.stroke()
+    } else if isSelected {
+      Theme.rowSelectedInCard.setFill()
+      path.fill()
+    } else if hovered {
+      Theme.rowHover.setFill()
+      path.fill()
     }
-    (style == .file ? Palette.border : Palette.sidebarSeparator).setFill()
-    NSRect(x: 0, y: h - 1, width: bounds.width, height: 1).fill()
+  }
+
+  private static let shadow = Theme.color(light: (0x000000, 0.07), dark: (0x000000, 0.35))
+}
+
+@MainActor
+struct StatusBadge {
+  let symbol: String
+  let name: String
+  let color: NSColor
+  let fill: NSColor
+
+  private static var images: [String: NSImage] = [:]
+
+  private static let green = (
+    Palette.statusAdded,
+    Theme.color(light: (0x1F8A3B, 0.13), dark: (0x3FB950, 0.18))
+  )
+  private static let yellow = (
+    Palette.statusModified,
+    Theme.color(light: (0xC48C06, 0.16), dark: (0xD9A40B, 0.2))
+  )
+  private static let red = (
+    Palette.statusDeleted,
+    Theme.color(light: (0xCF2C36, 0.13), dark: (0xF0606A, 0.2))
+  )
+  private static let blue = (
+    Palette.statusRenamed,
+    Theme.color(light: (0x0A66D6, 0.12), dark: (0x58A6FF, 0.18))
+  )
+
+  private init(_ symbol: String, _ name: String, _ tone: (NSColor, NSColor)) {
+    self.symbol = symbol
+    self.name = name
+    color = tone.0
+    fill = tone.1
+  }
+
+  init(_ status: WorkingStatus) {
+    switch status {
+    case .new: self.init("plus", "Added", Self.green)
+    case .untracked: self.init("plus", "Untracked", Self.green)
+    case .copied: self.init("plus", "Copied", Self.green)
+    case .modified: self.init("pencil", "Modified", Self.yellow)
+    case .typeChanged: self.init("pencil", "Type changed", Self.yellow)
+    case .deleted: self.init("minus", "Deleted", Self.red)
+    case .renamed: self.init("arrow.right", "Renamed", Self.blue)
+    case .conflicted: self.init("exclamationmark", "Conflicted", (.white, Palette.statusConflicted))
+    }
+  }
+
+  init(_ status: FileStatus) {
+    switch status {
+    case .added: self.init("plus", "Added", Self.green)
+    case .copied: self.init("plus", "Copied", Self.green)
+    case .modified: self.init("pencil", "Modified", Self.yellow)
+    case .typeChanged: self.init("pencil", "Type changed", Self.yellow)
+    case .deleted: self.init("minus", "Deleted", Self.red)
+    case .renamed: self.init("arrow.right", "Renamed", Self.blue)
+    }
+  }
+
+  private var image: NSImage? {
+    let key = "\(symbol)|\(NSAppearance.currentDrawing().name.rawValue)"
+    if let cached = Self.images[key] {
+      return cached
+    }
+    let configuration = NSImage.SymbolConfiguration(pointSize: 9.5, weight: .bold)
+      .applying(.init(paletteColors: [color]))
+    let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+      .withSymbolConfiguration(configuration)
+    Self.images[key] = image
+    return image
+  }
+
+  func draw(in rect: NSRect) {
+    fill.setFill()
+    NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5).fill()
+    guard let image else { return }
+    let size = image.size
+    image.draw(
+      in: NSRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2, width: size.width, height: size.height),
+      from: .zero,
+      operation: .sourceOver,
+      fraction: 1,
+      respectFlipped: true,
+      hints: nil
+    )
   }
 }
 
-private final class FileCell: NSView {
+private final class FileCell: NSView, NSViewToolTipOwner {
   var item: (any FileItem)? {
     didSet {
-      layoutKey = nil
       if let item {
         let path = item.path as NSString
-        let dir = path.deletingLastPathComponent
-        folder = dir.isEmpty ? "" : dir + "/"
+        folder = (path.deletingLastPathComponent)
         name = path.lastPathComponent
-        toolTip = item.oldPath.map { "\($0) → \(item.path)" } ?? item.path
+        pathToolTip = item.oldPath.map { "\($0) → \(item.path)" } ?? item.path
         setAccessibilityLabel(item.path)
+        setAccessibilityValue(item.badge.name)
       }
       needsDisplay = true
     }
@@ -394,10 +515,9 @@ private final class FileCell: NSView {
 
   private var folder = ""
   private var name = ""
-  private var layoutKey: CGFloat?
-  private var fitted = ""
+  private var pathToolTip = ""
 
-  private static let font = NSFont.systemFont(ofSize: 12)
+  private static let font = NSFont.systemFont(ofSize: 13)
   private static let paragraph: NSParagraphStyle = {
     let style = NSMutableParagraphStyle()
     style.lineBreakMode = .byTruncatingTail
@@ -425,64 +545,45 @@ private final class FileCell: NSView {
     needsDisplay = true
   }
 
+  override func layout() {
+    super.layout()
+    removeAllToolTips()
+    addToolTip(bounds, owner: self, userData: nil)
+    needsDisplay = true
+  }
+
+  private var badgeRect: NSRect {
+    let inset = (superview as? ListRowView)?.inset ?? 8
+    return NSRect(x: inset + 10, y: (bounds.height - 18) / 2, width: 18, height: 18)
+  }
+
   override func draw(_ dirtyRect: NSRect) {
     guard let item else { return }
-    let active = (superview as? ListRowView)?.active ?? false
-    let h = bounds.height - 1
-    let iconX = bounds.width - 10 - 16
-    OcticonRenderer.draw(
-      item.octicon,
-      in: NSRect(x: iconX, y: 5, width: 16, height: 16),
-      color: active ? Palette.selectedActiveText : item.statusColor
-    )
-    let available = max(0, iconX - 8 - 10)
-    if layoutKey != available {
-      layoutKey = available
-      fitted = Self.fit(folder, max(0, available - Self.width(name)))
-    }
-    let text = NSMutableAttributedString(
-      string: fitted,
-      attributes: [
-        .font: Self.font,
-        .paragraphStyle: Self.paragraph,
-        .foregroundColor: active ? Palette.selectedActiveText : Palette.secondaryText,
-      ]
-    )
-    text.append(NSAttributedString(
-      string: name,
-      attributes: [
-        .font: Self.font,
-        .paragraphStyle: Self.paragraph,
-        .foregroundColor: active ? Palette.selectedActiveText : Palette.text,
-      ]
-    ))
+    let inset = (superview as? ListRowView)?.inset ?? 8
+    let h = bounds.height
+    let badgeX = inset + 10
+    item.badge.draw(in: badgeRect)
+    let textX = badgeX + 18 + 8
+    let available = max(0, bounds.width - inset - 10 - textX)
     let lineH = ceil(Self.font.ascender - Self.font.descender)
-    text.draw(
-      with: NSRect(x: 10, y: floor((h - lineH) / 2) - 0.5, width: available, height: lineH),
-      options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine]
-    )
+    let y = floor((h - lineH) / 2)
+    let nameWidth = ceil((name as NSString).size(withAttributes: [.font: Self.font]).width)
+    Self.draw(name, Theme.text, NSRect(x: textX, y: y, width: min(nameWidth, available), height: lineH))
+    let room = available - nameWidth - 8
+    guard !folder.isEmpty, room >= 24 else { return }
+    Self.draw(folder, Theme.muted, NSRect(x: textX + nameWidth + 8, y: y, width: room, height: lineH))
   }
 
-  private static func width(_ s: String) -> CGFloat {
-    ceil((s as NSString).size(withAttributes: [.font: font]).width)
-  }
-
-  private static func fit(_ folder: String, _ room: CGFloat) -> String {
-    guard !folder.isEmpty, width(folder) > room else { return folder }
-    let chars = Array(folder)
-    let tail = 1
-    var lo = 0
-    var hi = chars.count - tail
-    while lo < hi {
-      let keep = (lo + hi + 1) / 2
-      let candidate = String(chars[0..<keep]) + "…" + String(chars[(chars.count - tail)...])
-      if width(candidate) <= room {
-        lo = keep
-      } else {
-        hi = keep - 1
-      }
+  nonisolated func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
+    MainActor.assumeIsolated {
+      badgeRect.contains(point) ? item?.badge.name ?? "" : pathToolTip
     }
-    guard lo > 0 else { return width("…/") <= room ? "…/" : "" }
-    return String(chars[0..<lo]) + "…" + String(chars[(chars.count - tail)...])
+  }
+
+  private static func draw(_ text: String, _ color: NSColor, _ rect: NSRect) {
+    NSAttributedString(
+      string: text,
+      attributes: [.font: font, .paragraphStyle: paragraph, .foregroundColor: color]
+    ).draw(with: rect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
   }
 }

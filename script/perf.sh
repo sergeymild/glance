@@ -91,6 +91,7 @@ open -g -n "$app" --args --support-dir "$support" --repo "$work" --tab changes
 
 changes_open="$(wait_for changes-open-ms 60)" || changes_open=""
 first_changes="$(wait_for first-changes-ms 5)" || first_changes=""
+first_diff="$(wait_for first-diff-ms 5)" || first_diff=""
 
 sleep 1.5
 echo "touched" >> "$work/d0/f0.txt"
@@ -125,7 +126,8 @@ check() {
 }
 
 check changes-open-ms "$changes_open" 300
-check startup-ms "$first_changes" 500
+check startup-ms "$first_changes" 210
+check first-diff-ms "$first_diff" 210
 check changes-refresh-ms "$refresh" 200
 check first-commits-ms "$first_commits" 700
 check commit-open-ms "$commit_open" 150

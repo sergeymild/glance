@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 
 enum StatusKind: Int, CaseIterable, Hashable, Sendable {
   case new
@@ -82,139 +81,286 @@ extension Set where Element == StatusKind {
   }
 }
 
-struct FilterHeader<Item: FileItem>: View {
-  let files: [Item]
-  let visible: Int
-  let kinds: [StatusKind]
-  let filter: StatusFilter
-  let loaded: Bool
-  let countId: String
-  @Binding var shown: Bool
-  let onChange: @MainActor (StatusFilter) -> Void
+func changedFilesTitle(total: Int, visible: Int, filter: StatusFilter, loaded: Bool) -> String {
+  guard loaded else { return "" }
+  let noun = total == 1 ? "file" : "files"
+  return filter.isEmpty ? "\(total) changed \(noun)" : "\(visible) of \(total) changed \(noun)"
+}
 
-  var body: some View {
-    PaneHeader(border: Palette.border) {
-      Text(verbatim: title)
-        .foregroundStyle(Color(nsColor: Palette.text))
-        .lineLimit(1)
-        .frame(maxWidth: .infinity)
-        .accessibilityIdentifier(countId)
-      FilterButton(active: !filter.isEmpty, applied: filter.count) {
-        shown.toggle()
-      }
-      .popover(isPresented: $shown, arrowEdge: .bottom) {
-        FilterPopover(
-          counts: StatusFilter.counts(files),
-          kinds: kinds,
-          filter: filter,
-          onChange: onChange,
-          onClose: { shown = false }
-        )
-      }
+@MainActor
+extension StatusKind {
+  var badge: StatusBadge {
+    switch self {
+    case .new: StatusBadge(WorkingStatus.new)
+    case .modified: StatusBadge(WorkingStatus.modified)
+    case .deleted: StatusBadge(WorkingStatus.deleted)
+    case .renamed: StatusBadge(WorkingStatus.renamed)
+    case .copied: StatusBadge(WorkingStatus.copied)
+    case .untracked: StatusBadge(WorkingStatus.untracked)
     }
+  }
+}
+
+@MainActor
+final class FilterPopoverController: NSViewController {
+  static let width: CGFloat = 244
+  private static let rowHeight: CGFloat = 30
+  private static let inset: CGFloat = 8
+  private static let captionHeight: CGFloat = 26
+
+  private let kinds: [StatusKind]
+  private let onChange: @MainActor (StatusFilter) -> Void
+  private let onClose: @MainActor () -> Void
+  private var counts: [StatusKind: Int]
+  private var filter: StatusFilter
+  private let caption = NSTextField(labelWithString: "Filter Options")
+  private var rows: [StatusKind: FilterRow] = [:]
+  private let clear = FilterRow()
+  private let root = FilterRoot()
+
+  init(
+    kinds: [StatusKind],
+    counts: [StatusKind: Int],
+    filter: StatusFilter,
+    onChange: @escaping @MainActor (StatusFilter) -> Void,
+    onClose: @escaping @MainActor () -> Void
+  ) {
+    self.kinds = kinds
+    self.counts = counts
+    self.filter = filter
+    self.onChange = onChange
+    self.onClose = onClose
+    super.init(nibName: nil, bundle: nil)
+  }
+
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  static func size(kinds: Int, active: Bool) -> NSSize {
+    let clearHeight = active ? rowHeight + 4 : 0
+    let height = inset + captionHeight + CGFloat(kinds) * rowHeight + clearHeight + inset
+    return NSSize(width: width, height: height)
+  }
+
+  override func loadView() {
+    root.setAccessibilityIdentifier("filter.popover")
+    root.setAccessibilityRole(.group)
+    caption.font = .systemFont(ofSize: 12)
+    caption.textColor = Theme.muted
+    root.addSubview(caption)
+    for kind in kinds {
+      let row = FilterRow()
+      row.kind = .check(kind)
+      row.identifier = NSUserInterfaceItemIdentifier("filter.\(kind)")
+      row.setAccessibilityIdentifier("filter.\(kind)")
+      row.onPress = { [weak self] in
+        guard let self else { return }
+        onChange(filter.toggled(kind))
+      }
+      rows[kind] = row
+      root.addSubview(row)
+    }
+    clear.kind = .clear
+    clear.setAccessibilityIdentifier("filter.clear")
+    clear.onPress = { [weak self] in
+      self?.onChange([])
+      self?.onClose()
+    }
+    root.addSubview(clear)
+    view = root
+    refresh()
+  }
+
+  func update(counts: [StatusKind: Int], filter: StatusFilter) {
+    self.counts = counts
+    self.filter = filter
+    refresh()
+  }
+
+  private func refresh() {
+    guard isViewLoaded else { return }
+    let size = Self.size(kinds: kinds.count, active: !filter.isEmpty)
+    preferredContentSize = size
+    root.frame = NSRect(origin: .zero, size: size)
+    let width = size.width - Self.inset * 2
+    caption.frame = NSRect(x: Self.inset + 6, y: Self.inset + 4, width: width - 12, height: 16)
+    var y = Self.inset + Self.captionHeight
+    for kind in kinds {
+      let count = counts[kind] ?? 0
+      let on = filter.contains(kind)
+      let row = rows[kind]
+      row?.frame = NSRect(x: Self.inset, y: y, width: width, height: Self.rowHeight)
+      row?.state = FilterRowState(on: on, count: count, enabled: count > 0 || on)
+      y += Self.rowHeight
+    }
+    clear.isHidden = filter.isEmpty
+    clear.frame = NSRect(x: Self.inset, y: y + 4, width: width, height: Self.rowHeight)
+    clear.state = FilterRowState(on: false, count: 0, enabled: true)
+  }
+}
+
+private final class FilterRoot: PopoverView {
+  override var isFlipped: Bool {
+    true
+  }
+
+  override func isAccessibilityElement() -> Bool {
+    true
+  }
+}
+
+struct FilterRowState: Equatable {
+  var on: Bool
+  var count: Int
+  var enabled: Bool
+}
+
+@MainActor
+private final class FilterRow: NSView {
+  enum Kind {
+    case check(StatusKind)
+    case clear
+  }
+
+  var kind = Kind.clear {
+    didSet { configure() }
+  }
+  var state = FilterRowState(on: false, count: 0, enabled: true) {
+    didSet {
+      configure()
+      needsDisplay = true
+    }
+  }
+  var onPress: @MainActor () -> Void = {}
+  private var hovered = false {
+    didSet { needsDisplay = true }
+  }
+  private var area: NSTrackingArea?
+
+  override var isFlipped: Bool {
+    true
+  }
+
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+    true
+  }
+
+  override func isAccessibilityElement() -> Bool {
+    true
+  }
+
+  override func accessibilityPerformPress() -> Bool {
+    press()
+    return true
   }
 
   private var title: String {
-    guard loaded else { return "" }
-    let total = files.count
-    let noun = total == 1 ? "file" : "files"
-    return filter.isEmpty ? "\(total) changed \(noun)" : "\(visible) of \(total) changed \(noun)"
-  }
-}
-
-struct FilterButton: View {
-  let active: Bool
-  let applied: Int
-  let action: () -> Void
-  @State private var hovered = false
-
-  var body: some View {
-    Button(action: action) {
-      HStack(spacing: 0) {
-        OcticonView(icon: .filter, color: active ? Palette.selectedActive : color)
-        OcticonView(icon: .triangleDown, color: color)
-      }
-      .padding(.leading, 11)
-      .padding(.trailing, 6)
-      .frame(height: 24)
-      .overlay(alignment: .topTrailing) {
-        if active {
-          Circle()
-            .fill(Color(nsColor: Palette.selectedActive))
-            .frame(width: 5, height: 5)
-            .padding(.top, 5)
-            .padding(.trailing, 19)
-        }
-      }
-      .contentShape(.capsule)
-      .glassEffect(.regular.interactive(), in: .capsule)
+    switch kind {
+    case .check(let kind): kind.label
+    case .clear: "Clear filters"
     }
-    .buttonStyle(.plain)
-    .onHover { hovered = $0 }
-    .help(label)
-    .accessibilityLabel(label)
-    .accessibilityIdentifier("filter.button")
   }
 
-  private var color: NSColor {
-    hovered ? Palette.secondaryText : Palette.text
-  }
-
-  private var label: String {
-    active ? "Filter Options (\(applied) applied)" : "Filter Options"
-  }
-}
-
-private struct FilterPopover: View {
-  let counts: [StatusKind: Int]
-  let kinds: [StatusKind]
-  let filter: StatusFilter
-  let onChange: @MainActor (StatusFilter) -> Void
-  let onClose: () -> Void
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      HStack {
-        Text("Filter Options")
-          .font(.system(size: 13, weight: .semibold))
-        Spacer(minLength: 10)
-        Button(action: onClose) {
-          OcticonView(icon: .x, color: Palette.secondaryText)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Close")
-      }
-      VStack(alignment: .leading, spacing: 6) {
-        ForEach(kinds, id: \.self) { kind in
-          let count = counts[kind] ?? 0
-          Toggle(
-            "\(kind.label) (\(count))",
-            isOn: Binding(
-              get: { filter.contains(kind) },
-              set: { _ in onChange(filter.toggled(kind)) }
-            )
-          )
-          .toggleStyle(.checkbox)
-          .disabled(count == 0 && !filter.contains(kind))
-          .accessibilityIdentifier("filter.\(kind)")
-        }
-      }
-      .padding(.vertical, 10)
-      if !filter.isEmpty {
-        Button("Clear filters") {
-          onChange([])
-          onClose()
-        }
-        .padding(.top, 2)
-        .padding(.bottom, 10)
-        .accessibilityIdentifier("filter.clear")
-      }
+  private func configure() {
+    switch kind {
+    case .check:
+      setAccessibilityRole(.checkBox)
+      setAccessibilityValue(state.on ? 1 : 0)
+      setAccessibilityLabel("\(title) (\(state.count))")
+    case .clear:
+      setAccessibilityRole(.button)
+      setAccessibilityLabel(title)
     }
-    .font(.system(size: 12))
-    .padding([.horizontal, .top], 10)
-    .frame(minWidth: 200, alignment: .leading)
-    .fixedSize()
-    .accessibilityIdentifier("filter.popover")
+    setAccessibilityEnabled(state.enabled)
+  }
+
+  private func press() {
+    guard state.enabled else { return }
+    onPress()
+  }
+
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    if let area {
+      removeTrackingArea(area)
+    }
+    let next = NSTrackingArea(
+      rect: bounds,
+      options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+      owner: self
+    )
+    addTrackingArea(next)
+    area = next
+  }
+
+  override func mouseEntered(with event: NSEvent) {
+    hovered = true
+  }
+
+  override func mouseExited(with event: NSEvent) {
+    hovered = false
+  }
+
+  override func mouseUp(with event: NSEvent) {
+    guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+    press()
+  }
+
+  override func draw(_ dirtyRect: NSRect) {
+    if hovered && state.enabled {
+      Theme.rowHover.setFill()
+      NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
+    }
+    let alpha: CGFloat = state.enabled ? 1 : 0.45
+    switch kind {
+    case .check(let status):
+      drawBox(NSRect(x: 8, y: (bounds.height - 16) / 2, width: 16, height: 16), alpha: alpha)
+      status.badge.draw(in: NSRect(x: 34, y: (bounds.height - 18) / 2, width: 18, height: 18))
+      drawText(status.label, at: 60, color: Theme.text.withAlphaComponent(alpha), weight: .regular)
+      let count = "\(state.count)"
+      let attributes = textAttributes(Theme.muted.withAlphaComponent(alpha), .regular)
+      let size = (count as NSString).size(withAttributes: attributes)
+      (count as NSString).draw(
+        at: NSPoint(x: bounds.width - 12 - size.width, y: (bounds.height - size.height) / 2),
+        withAttributes: attributes
+      )
+    case .clear:
+      drawText(title, at: 10, color: Theme.accent, weight: .medium)
+    }
+  }
+
+  private func drawBox(_ rect: NSRect, alpha: CGFloat) {
+    let path = NSBezierPath(roundedRect: rect, xRadius: 4.5, yRadius: 4.5)
+    if state.on {
+      Theme.accent.withAlphaComponent(alpha).setFill()
+      path.fill()
+      let check = NSBezierPath()
+      check.move(to: NSPoint(x: rect.minX + 4, y: rect.midY + 0.5))
+      check.line(to: NSPoint(x: rect.minX + 7, y: rect.midY + 3.5))
+      check.line(to: NSPoint(x: rect.maxX - 3.5, y: rect.midY - 3))
+      check.lineWidth = 1.7
+      check.lineCapStyle = .round
+      check.lineJoinStyle = .round
+      NSColor.white.setStroke()
+      check.stroke()
+    } else {
+      path.lineWidth = 1
+      Theme.faint.withAlphaComponent(alpha).setStroke()
+      NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 4, yRadius: 4).stroke()
+    }
+  }
+
+  private func textAttributes(_ color: NSColor, _ weight: NSFont.Weight) -> [NSAttributedString.Key: Any] {
+    [.font: NSFont.systemFont(ofSize: 13, weight: weight), .foregroundColor: color]
+  }
+
+  private func drawText(_ text: String, at x: CGFloat, color: NSColor, weight: NSFont.Weight) {
+    let attributes = textAttributes(color, weight)
+    let size = (text as NSString).size(withAttributes: attributes)
+    (text as NSString).draw(
+      at: NSPoint(x: x, y: (bounds.height - size.height) / 2),
+      withAttributes: attributes
+    )
   }
 }
