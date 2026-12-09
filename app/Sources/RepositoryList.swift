@@ -28,6 +28,7 @@ final class RepositoryList {
 
   @ObservationIgnored private var entries: [RepositoryEntry] = []
   @ObservationIgnored private var missing: Set<String> = []
+  @ObservationIgnored private var worktreeParents: [String: String] = [:]
   @ObservationIgnored private var saveTask: Task<Void, Never>?
   @ObservationIgnored private var generation = 0
   @ObservationIgnored private let file: URL
@@ -73,13 +74,25 @@ final class RepositoryList {
     generation += 1
     let token = generation
     let paths = entries.map(\.path)
-    let gone = await Task.detached {
-      Set(paths.filter { !FileManager.default.fileExists(atPath: $0) })
+    let (gone, parents) = await Task.detached {
+      let gone = Set(paths.filter { !FileManager.default.fileExists(atPath: $0) })
+      let parents = paths.reduce(into: [String: String]()) { result, path in
+        result[path] = Self.worktreeParent(of: path)
+      }
+      return (gone, parents)
     }.value
     guard token == generation else { return }
     let next = gone.intersection(entries.map(\.path))
-    guard next != missing || items.count != entries.count else { return }
+    let orphans = Set(parents.values).filter { !contains($0) }
+    for parent in orphans.sorted() {
+      entries.append(RepositoryEntry(path: parent, addedAt: .now))
+    }
+    if !orphans.isEmpty {
+      save()
+    }
+    guard next != missing || parents != worktreeParents || !orphans.isEmpty || !itemsCurrent else { return }
     missing = next
+    worktreeParents = parents
     rebuild()
   }
 
@@ -118,8 +131,28 @@ final class RepositoryList {
     entries.contains { $0.path == path }
   }
 
+  private var itemsCurrent: Bool {
+    items.count == entries.count - worktreeParents.count
+  }
+
+  nonisolated static func worktreeParent(of path: String) -> String? {
+    let dotGit = URL(fileURLWithPath: path).appending(path: ".git")
+    guard let text = try? String(contentsOf: dotGit, encoding: .utf8),
+          let line = text.split(whereSeparator: \.isNewline).first,
+          line.hasPrefix("gitdir:")
+    else { return nil }
+    let gitdir = line.dropFirst("gitdir:".count).trimmingCharacters(in: .whitespaces)
+    let resolved = URL(fileURLWithPath: gitdir, relativeTo: URL(fileURLWithPath: path, isDirectory: true)).standardizedFileURL
+    let worktrees = resolved.deletingLastPathComponent()
+    guard worktrees.lastPathComponent == "worktrees" else { return nil }
+    let common = worktrees.deletingLastPathComponent()
+    guard common.lastPathComponent == ".git" else { return nil }
+    return normalize(common.deletingLastPathComponent().path)
+  }
+
   private func rebuild() {
     let next = entries
+      .filter { worktreeParents[$0.path] == nil }
       .map { entry in
         RepositoryItem(
           path: entry.path,
