@@ -132,12 +132,14 @@ final class SidebarController: NSViewController, NSPopoverDelegate {
   private func syncList() {
     let changes = model.changes
     let visible = changes.visible
+    _ = changes.leaveCancels
     showNoMatches(visible.isEmpty && !changes.changes.isEmpty)
     list.update(
       listId: String(changes.listId),
       revision: changes.revision << 6 | changes.filter.mask,
       files: visible,
       selectedPath: changes.selectedPath,
+      dirtyPath: changes.dirtyPath,
       onSelect: { changes.select($0) },
       onShown: { [model] in model.changesShown() }
     )

@@ -1,7 +1,9 @@
 mod common;
 
 use common::*;
-use glance_core::{DiffLine, FileDiff, LineKind, Side, SyntaxToken, TokenKind};
+use glance_core::{
+    comment_style, CommentStyle, DiffLine, FileDiff, LineKind, Side, SyntaxToken, TokenKind,
+};
 
 fn lines(diff: &FileDiff) -> Vec<&DiffLine> {
     diff.hunks.iter().flat_map(|h| h.lines.iter()).collect()
@@ -275,4 +277,28 @@ fn file_lines_bounds_and_missing_files() {
 fn warm_up_is_repeatable() {
     glance_core::warm_up_highlighting();
     glance_core::warm_up_highlighting();
+}
+
+#[test]
+fn comment_style_follows_the_detected_language() {
+    let line = |token: &str| {
+        Some(CommentStyle::Line {
+            token: token.to_string(),
+        })
+    };
+    let block = |open: &str, close: &str| {
+        Some(CommentStyle::Block {
+            open: open.to_string(),
+            close: close.to_string(),
+        })
+    };
+    assert_eq!(comment_style("src/a.ts".into()), line("//"));
+    assert_eq!(comment_style("App.Swift".into()), line("//"));
+    assert_eq!(comment_style("x/run.py".into()), line("#"));
+    assert_eq!(comment_style("ci.yml".into()), line("#"));
+    assert_eq!(comment_style("s.css".into()), block("/*", "*/"));
+    assert_eq!(comment_style("index.html".into()), block("<!--", "-->"));
+    assert_eq!(comment_style("package.json".into()), None);
+    assert_eq!(comment_style("notes.txt".into()), None);
+    assert_eq!(comment_style("Makefile".into()), None);
 }

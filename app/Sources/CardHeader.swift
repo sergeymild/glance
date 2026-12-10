@@ -218,6 +218,9 @@ private final class PopoverSlot: NSObject, NSPopoverDelegate {
       }
       popover.contentViewController = make()
       popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
+      if LaunchArgs.current.quiet {
+        popover.contentViewController?.view.window?.level = MainWindowController.quietLevel
+      }
       report("popover-show anchor=\(anchor.accessibilityIdentifier()) shown=\(popover.isShown)")
     } else if !shown, popover.isShown {
       popover.performClose(nil)

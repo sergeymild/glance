@@ -47,9 +47,11 @@ open -g -n .build/xcode/Build/Products/Release/Glance.app --args \
 
 Such an instance keeps its settings and `glance.log` in the support dir. Do not test on the installed app or your own settings, and do not run checkout, fetch, pull or push in repositories you care about.
 
+Edit mode on the Changes tab (Edit button, ⌘E or a double-click on a diff line) opens the whole file in an editor and writes the working file on disk; it never stages the change or makes a commit. `./script/test-edit.sh` drives editing through launch steps (`--edit-line`, `--double-click-line`, `--type`, `--escape`, `--save`, …) that run in the order given. When any such step is present, `--checkout <branch>` becomes one of the steps at its place in that order; without them it checks the branch out at startup.
+
 ## Performance
 
-Speed is the point of the project. Run `./script/perf.sh` (`--no-build` when the app is already built) before submitting a change and include its tables in the pull request. It times every core read path on large generated repositories (`core/tests/perf.rs`) and the app's startup, Changes open and refresh, history, commit and diff timings, each against a budget.
+Speed is the point of the project. Run `./script/perf.sh` (`--no-build` when the app is already built) before submitting a change and include its tables in the pull request. It times every core read path on large generated repositories (`core/tests/perf.rs`) and the app's startup, Changes open and refresh, history, commit and diff timings, and editing a 20 000-line file (`edit-start-ms`, `edit-keystroke-ms`, `edit-highlight-ms`, `edit-save-ms`), each against a budget.
 
 A budget breach is a regression to fix, not a number to raise. Raise a budget only with a reason written in the pull request. A new read path or screen gets its own measurement and budget in the same change.
 

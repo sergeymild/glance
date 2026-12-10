@@ -40,6 +40,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     true
   }
 
+  func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    guard let controller else { return .terminateNow }
+    let ready = controller.settleEdits("quit") { proceed in
+      NSApp.reply(toApplicationShouldTerminate: proceed)
+    }
+    return ready ? .terminateNow : .terminateLater
+  }
+
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     switch item.action {
     case #selector(showBranches), #selector(refresh), #selector(openTerminal), #selector(showFinder), #selector(copyPath):
@@ -56,6 +64,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     case #selector(toggleFullFile):
       item.state = DiffOptions.fullFile ? .on : .off
       return true
+    case #selector(save):
+      return model.tab == .changes && model.changes.isDirty
+    case #selector(toggleEdit):
+      item.state = model.changes.isEditing ? .on : .off
+      return model.tab == .changes && model.changes.canEdit
+    case #selector(openInEditor):
+      return canOpenInEditor
     case #selector(push), #selector(pull), #selector(fetch):
       return model.git.canSync
     default:
@@ -65,6 +80,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
   @objc func openRepo(_ sender: Any?) {
     model.showOpenPanel()
+  }
+
+  @objc func save(_ sender: Any?) {
+    Task {
+      await model.changes.save()
+    }
+  }
+
+  @objc func toggleEdit(_ sender: Any?) {
+    guard model.tab == .changes else { return }
+    model.changes.toggleEdit()
+  }
+
+  private var canOpenInEditor: Bool {
+    model.tab == .changes && model.changes.selected.map { $0.status != .deleted } == true
+  }
+
+  @objc func openInEditor(_ sender: Any?) {
+    guard canOpenInEditor, let root = model.path, let path = model.changes.selectedPath else { return }
+    let url = URL(fileURLWithPath: root).appending(path: path)
+    model.changes.requestLeave("open") {
+      report("open-external path=\(url.path)")
+      if !CommandLine.arguments.contains("--log-open-external") {
+        NSWorkspace.shared.open(url)
+      }
+    }
   }
 
   @objc func switchRepo(_ sender: Any?) {
@@ -77,7 +118,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
   @objc func closeAll(_ sender: Any?) {
     for window in NSApp.windows {
-      window.close()
+      if window is MainWindow {
+        window.performClose(nil)
+      } else {
+        window.close()
+      }
     }
   }
 

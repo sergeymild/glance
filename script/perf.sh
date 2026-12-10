@@ -23,12 +23,25 @@ log="$support/glance.log"
 mkdir -p "$support" "$fixtures"
 
 cleanup() {
+  kill "${front_pid:-}" 2>/dev/null && wait "$front_pid" 2>/dev/null || true
   pkill -f -- "--support-dir $support" 2>/dev/null || true
   sleep 0.3
   pkill -9 -f -- "--support-dir $support" 2>/dev/null || true
   rm -rf "${tmp:?}"
 }
 trap cleanup EXIT
+front_log="$tmp/front.log"
+watch_front() {
+  while :; do
+    local pid
+    pid="$(lsappinfo info -only pid "$(lsappinfo front)" 2>/dev/null | sed -nE 's/.*pid = ([0-9]+).*/\1/p')"
+    [ -n "$pid" ] && ps -o command= -p "$pid" >> "$front_log" 2>/dev/null
+    sleep 0.25
+  done
+}
+echo "front before: $(lsappinfo info -only name "$(lsappinfo front)" | head -1)"
+watch_front &
+front_pid=$!
 
 source "$root/script/cargo-env.sh"
 
@@ -66,6 +79,26 @@ metric() {
         print value
         exit
       }
+    }'
+}
+
+keys=40
+bar_keys=20
+
+p95() {
+  local key="$1" want="$2" limit="$3"
+  local deadline=$((SECONDS + limit))
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    [ "$(appended | grep -cE "glance: $key=")" -ge "$want" ] && break
+    sleep 0.3
+  done
+  appended | grep -E "glance: $key=" | sed -E "s/.*glance: $key=([0-9.]+).*/\1/" | sort -n | awk '
+    { v[NR] = $1 }
+    END {
+      if (NR == 0) exit
+      i = int(NR * 0.95 + 0.999999)
+      if (i > NR) i = NR
+      print v[i]
     }'
 }
 
@@ -108,6 +141,36 @@ commit_open="$(wait_for commit-open-ms 15)" || commit_open=""
 diff_open="$(wait_for diff-open-ms 15)" || diff_open=""
 
 pkill -f -- "--support-dir $support" 2>/dev/null || true
+sleep 1
+
+editrepo="$fixtures/edit"
+before="$( { wc -c < "$log"; } 2>/dev/null || echo 0)"
+open -g -n "$app" --args --support-dir "$support" --repo "$editrepo" --tab changes \
+  --file huge.ts --type-gap-ms 20 --edit-line 10000 --type "$(printf 'x%.0s' $(seq 1 "$keys"))" --quit-after
+edit_start="$(wait_for edit-start-ms 30)" || edit_start=""
+edit_key="$(p95 edit-keystroke-ms "$keys" 15)"
+edit_highlight="$(p95 edit-highlight-ms "$keys" 5)"
+edit_objects="$(wait_for edit-objects 10)" || edit_objects=""
+
+pkill -f -- "--support-dir $support" 2>/dev/null || true
+sleep 1
+
+before="$( { wc -c < "$log"; } 2>/dev/null || echo 0)"
+open -g -n "$app" --args --support-dir "$support" --repo "$editrepo" --tab changes \
+  --file huge.ts --type-gap-ms 152 --edit-line 10000 --type "$(printf 'x%.0s' $(seq 1 "$bar_keys"))" --quit-after
+edit_bar_key="$(p95 edit-keystroke-ms "$bar_keys" 30)"
+bars="$(appended | grep -c "glance: change-bars")"
+bars_ms="$(appended | grep "glance: change-bars" | sed -E 's/.*ms=([0-9.]+).*/\1/' | sort -n | tail -1)"
+
+pkill -f -- "--support-dir $support" 2>/dev/null || true
+sleep 1
+
+before="$( { wc -c < "$log"; } 2>/dev/null || echo 0)"
+open -g -n "$app" --args --support-dir "$support" --repo "$editrepo" --tab changes \
+  --file huge.ts --edit-line 10000 --type x --save --quit-after
+edit_save="$(wait_for edit-save-ms 30)" || edit_save=""
+
+pkill -f -- "--support-dir $support" 2>/dev/null || true
 
 fail=0
 printf '\n%-22s %10s %10s  %s\n' "app metric" "ms" "budget ms" "result"
@@ -116,7 +179,7 @@ check() {
   if [ -z "$value" ]; then
     printf '%-22s %10s %10s  %s\n' "$name" "-" "$budget" "MISSING"
     fail=1
-  elif [ "$value" -gt "$budget" ]; then
+  elif awk -v v="$value" -v b="$budget" 'BEGIN { exit !(v > b) }'; then
     printf '%-22s %10s %10s  %s\n' "$name" "$value" "$budget" "OVER"
     echo "$name: $value ms > budget $budget ms" >&2
     fail=1
@@ -132,6 +195,20 @@ check changes-refresh-ms "$refresh" 200
 check first-commits-ms "$first_commits" 700
 check commit-open-ms "$commit_open" 150
 check diff-open-ms "$diff_open" 100
+check edit-start-ms "$edit_start" 50
+check edit-keystroke-p95-ms "$edit_key" 8
+check edit-highlight-p95-ms "$edit_highlight" 30
+check edit-key-bars-p95-ms "$edit_bar_key" 12
+check edit-save-ms "$edit_save" 150
+echo "change-bars during typing: runs=${bars:-0} max-ms=${bars_ms:--}"
+[ "${bars:-0}" -ge "$((bar_keys / 2))" ] || { echo "change-bars: ${bars:-0} runs during typing, want >= $((bar_keys / 2))" >&2; fail=1; }
+[ "$edit_objects" = 0 ] || { echo "edit-objects: ${edit_objects:-missing}, want 0" >&2; fail=1; }
+
+echo "front after: $(lsappinfo info -only name "$(lsappinfo front)" | head -1)"
+if grep -q -- "--support-dir $support" "$front_log" 2>/dev/null; then
+  echo "a perf instance became the frontmost app" >&2
+  fail=1
+fi
 
 [ "$fail" = 0 ] && echo "perf: all budgets met" || echo "perf: budget breached"
 exit "$fail"

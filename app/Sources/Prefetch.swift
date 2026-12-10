@@ -55,7 +55,12 @@ struct ChangesPrefetch: Sendable {
     else {
       return ChangesPrefetch(result: result, first: nil, eventId: eventId)
     }
-    let doc = DiffDocument(file, commitId: ChangesModel.workdirId, path: path, repo: repo)
+    let status = list.first { $0.path == path }?.status
+    let doc = ChangesModel.editing(
+      DiffDocument(file, commitId: ChangesModel.workdirId, path: path, repo: repo),
+      status: status,
+      workdir: repo.workdir()
+    )
     return ChangesPrefetch(result: result, first: First(path: path, file: file, doc: doc), eventId: eventId)
   }
 }

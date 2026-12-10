@@ -58,6 +58,15 @@ impl Repo {
         };
         Ok(lines_of(&path, &bytes, start, count))
     }
+
+    pub fn head_text(&self, path: String) -> Result<Option<String>, CoreError> {
+        let repo = self.local();
+        let Some((id, mode)) = head_entry(&repo, path.trim_end_matches('/'))? else {
+            return Ok(None);
+        };
+        let bytes = blob_bytes(&repo, id, mode)?;
+        Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+    }
 }
 
 fn lines_of(path: &str, bytes: &[u8], start: u32, count: u32) -> FileLines {

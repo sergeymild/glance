@@ -58,6 +58,9 @@ enum MainMenu {
   private static func fileMenu(_ target: AppDelegate) -> NSMenu {
     let menu = NSMenu(title: "File")
     menu.addItem(item("Open…", #selector(AppDelegate.openRepo), "o", target: target))
+    menu.addItem(item("Save", #selector(AppDelegate.save), "s", target: target))
+    menu.addItem(item("Edit File", #selector(AppDelegate.toggleEdit), "e", target: target))
+    menu.addItem(item("Open in Default App", #selector(AppDelegate.openInEditor), "o", [.command, .shift], target: target))
     menu.addItem(item("Switch Repository…", #selector(AppDelegate.switchRepo), "t", target: target))
     menu.addItem(.separator())
     menu.addItem(item("Import from GitHub Desktop", #selector(AppDelegate.importDesktop), target: target))
@@ -79,7 +82,27 @@ enum MainMenu {
     menu.addItem(item("Paste", #selector(NSText.paste(_:)), "v"))
     menu.addItem(item("Delete", #selector(NSText.delete(_:))))
     menu.addItem(item("Select All", #selector(NSText.selectAll(_:)), "a"))
+    menu.addItem(.separator())
+    menu.addItem(item("Toggle Comment", #selector(FileEditorView.toggleComment(_:)), "/"))
+    menu.addItem(.separator())
+    let find = NSMenu(title: "Find")
+    find.addItem(finder("Find…", .showFindInterface, "f"))
+    find.addItem(finder("Find Next", .nextMatch, "g"))
+    find.addItem(finder("Find Previous", .previousMatch, "G"))
+    find.addItem(finder("Use Selection for Find", .setSearchString))
+    menu.addItem(top(find))
     return menu
+  }
+
+  private static func finder(
+    _ title: String,
+    _ action: NSTextFinder.Action,
+    _ key: String = "",
+    _ mask: NSEvent.ModifierFlags = .command
+  ) -> NSMenuItem {
+    let item = item(title, #selector(NSResponder.performTextFinderAction(_:)), key, mask)
+    item.tag = action.rawValue
+    return item
   }
 
   private static func viewMenu(_ target: AppDelegate) -> NSMenu {

@@ -54,6 +54,8 @@ struct DiffDocument: Sendable {
   private(set) var digits = 3
   private let bottom: Bool
   private(set) var isFull = false
+  var editable = false
+  var readOnlyNote: String?
 
   init(_ diff: FileDiff, commitId: String, path: String, repo: Repo? = nil, rev: String? = nil) {
     self.commitId = commitId

@@ -17,6 +17,7 @@ const BASE_FILES: usize = 3500;
 const BRANCHES: usize = 100;
 const PAGE: u32 = 200;
 const BIG_TS_LINES: usize = 5000;
+const EDIT_LINES: usize = 20000;
 
 const BUDGETS: &[(&str, f64)] = &[
     ("open+head", 10.0),
@@ -214,6 +215,26 @@ fn make_working_changes(work: &Path) {
     write(work, "big.ts", &big_ts(true));
 }
 
+fn edit_body(changed: bool) -> String {
+    let mut out = String::new();
+    for i in 0..EDIT_LINES {
+        if changed && matches!(i, 100 | 9999..=10001 | 19990) {
+            writeln!(out, "  const changed{i} = {i} + 1; // edited").unwrap();
+        } else {
+            writeln!(out, "{}", ts_line(i)).unwrap();
+        }
+    }
+    out
+}
+
+fn make_edit_repo(root: &Path) {
+    let edit = root.join("edit");
+    init_at(&edit);
+    write(&edit, "huge.ts", &edit_body(false));
+    commit_all(&edit, "base");
+    write(&edit, "huge.ts", &edit_body(true));
+}
+
 fn make_family(root: &Path) -> PathBuf {
     let family = root.join("family");
     init_at(&family);
@@ -250,6 +271,7 @@ fn build(root: &Path) -> Fixture {
         git(&work, &["worktree", "add", "-q", &target.to_string_lossy(), "-b", &format!("wtb{i}")]);
     }
     make_working_changes(&work);
+    make_edit_repo(root);
     let family = make_family(root);
     let ids: Vec<String> = git(&work, &["rev-list", "main"]).lines().map(String::from).collect();
     let at = |n: usize| ids[COMMITS - n].clone();

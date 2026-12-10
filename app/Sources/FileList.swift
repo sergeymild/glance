@@ -70,6 +70,7 @@ final class FileListCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
   var listId: String?
   var revision = 0
   var files: [any FileItem] = []
+  private(set) var dirtyPath: String?
   var onSelect: @MainActor (String) -> Void = { _ in }
   let sidebar: Bool
   private var syncing = false
@@ -114,10 +115,13 @@ final class FileListCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
     revision: Int,
     files: [any FileItem],
     selectedPath: String?,
+    dirtyPath: String? = nil,
     onSelect: @escaping @MainActor (String) -> Void,
     onShown: @escaping @MainActor () -> Void
   ) {
     self.onSelect = onSelect
+    let previousDirty = self.dirtyPath
+    self.dirtyPath = dirtyPath
     if self.listId != listId {
       self.listId = listId
       self.revision = revision
@@ -139,6 +143,10 @@ final class FileListCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
         onShown()
       }
       return
+    }
+    if previousDirty != dirtyPath {
+      let rows = IndexSet([previousDirty, dirtyPath].compactMap { path in files.firstIndex { $0.path == path } })
+      table?.reloadData(forRowIndexes: rows, columnIndexes: [0])
     }
     select(selectedPath)
   }
@@ -225,6 +233,7 @@ final class FileListCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
     let id = NSUserInterfaceItemIdentifier("fileRow")
     let cell = tableView.makeView(withIdentifier: id, owner: nil) as? FileCell ?? FileCell(id)
     cell.item = files[row]
+    cell.dirty = files[row].path == dirtyPath
     return cell
   }
 
@@ -513,6 +522,15 @@ private final class FileCell: NSView, NSViewToolTipOwner {
     }
   }
 
+  var dirty = false {
+    didSet {
+      dot.isHidden = !dirty
+      needsLayout = true
+      needsDisplay = true
+    }
+  }
+
+  private let dot = DirtyDotView(id: "changes.dirtyDot", label: "Unsaved changes")
   private var folder = ""
   private var name = ""
   private var pathToolTip = ""
@@ -530,6 +548,8 @@ private final class FileCell: NSView, NSViewToolTipOwner {
     setAccessibilityElement(true)
     setAccessibilityRole(.cell)
     setAccessibilityIdentifier("commit.fileRow")
+    dot.isHidden = true
+    addSubview(dot)
   }
 
   required init?(coder: NSCoder) {
@@ -549,6 +569,9 @@ private final class FileCell: NSView, NSViewToolTipOwner {
     super.layout()
     removeAllToolTips()
     addToolTip(bounds, owner: self, userData: nil)
+    let inset = (superview as? ListRowView)?.inset ?? 8
+    let size = DirtyDotView.size
+    dot.frame = NSRect(x: bounds.width - inset - 10 - size, y: (bounds.height - size) / 2, width: size, height: size)
     needsDisplay = true
   }
 
@@ -564,7 +587,7 @@ private final class FileCell: NSView, NSViewToolTipOwner {
     let badgeX = inset + 10
     item.badge.draw(in: badgeRect)
     let textX = badgeX + 18 + 8
-    let available = max(0, bounds.width - inset - 10 - textX)
+    let available = max(0, bounds.width - inset - 10 - textX - (dirty ? DirtyDotView.size + 8 : 0))
     let lineH = ceil(Self.font.ascender - Self.font.descender)
     let y = floor((h - lineH) / 2)
     let nameWidth = ceil((name as NSString).size(withAttributes: [.font: Self.font]).width)

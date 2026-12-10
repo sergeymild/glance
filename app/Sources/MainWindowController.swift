@@ -49,6 +49,12 @@ final class MainWindow: NSWindow {
 }
 
 @MainActor
+private final class LeaveState {
+  var synchronous = true
+  var ready = false
+}
+
+@MainActor
 final class MainWindowController: NSWindowController, NSWindowDelegate {
   private let model: RepoModel
   private let split: RootSplitController
@@ -73,9 +79,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     window.titlebarAppearsTransparent = true
     window.titleVisibility = .hidden
     window.isReleasedWhenClosed = false
-    window.setContentSize(NSSize(width: Metrics.windowWidth, height: Metrics.windowHeight))
-    window.center()
-    window.setFrameAutosaveName("main")
+    if LaunchArgs.current.quiet {
+      window.isRestorable = false
+      window.level = Self.quietLevel
+      window.collectionBehavior = [.stationary, .ignoresCycle, .canJoinAllSpaces]
+      window.setContentSize(Self.quietSize)
+      window.center()
+    } else {
+      window.setContentSize(NSSize(width: Metrics.windowWidth, height: Metrics.windowHeight))
+      window.center()
+      window.setFrameAutosaveName("main")
+    }
     window.attachToggle(target: split)
     super.init(window: window)
     window.delegate = self
@@ -97,6 +111,29 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     split.toggleCommitFiles()
   }
 
+  func settleEdits(_ reason: String, done: @escaping @MainActor (Bool) -> Void) -> Bool {
+    let state = LeaveState()
+    model.changes.requestLeave(reason) {
+      if state.synchronous {
+        state.ready = true
+      } else {
+        done(true)
+      }
+    } cancelled: {
+      done(false)
+    }
+    state.synchronous = false
+    return state.ready
+  }
+
+  func windowShouldClose(_ sender: NSWindow) -> Bool {
+    settleEdits("close") { [weak sender] proceed in
+      if proceed {
+        sender?.close()
+      }
+    }
+  }
+
   func windowWillClose(_ notification: Notification) {
     model.changes.stop()
   }
@@ -109,9 +146,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     (window as? MainWindow)?.placeControls()
   }
 
+  private static let quietSize = NSSize(width: 1200, height: 800)
+  static let quietLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) + 1)
+
   func show() {
     guard let window else { return }
-    window.makeKeyAndOrderFront(nil)
+    if LaunchArgs.current.quiet {
+      window.orderBack(nil)
+    } else {
+      window.makeKeyAndOrderFront(nil)
+    }
     guard !reported else { return }
     reported = true
     DispatchQueue.main.async {

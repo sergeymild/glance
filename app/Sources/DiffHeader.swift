@@ -11,31 +11,74 @@ final class DiffHeader: NSView {
     id: "diff.fullFileToggle",
     size: 13
   )
+  let save = IconButton(symbol: "square.and.arrow.down", label: "Save", id: "diff.save", size: 13)
+  let edit = IconButton(symbol: "pencil", label: "Edit File", id: "diff.edit", size: 13)
+  let openInEditor = IconButton(
+    symbol: "arrow.up.forward.app",
+    label: "Open in Default App",
+    id: "diff.openInEditor",
+    size: 13
+  )
   var onToggle: (() -> Void)?
+  var onSave: (() -> Void)?
+  var onEdit: (() -> Void)?
   var hasToggle = false {
     didSet {
       toggle.isHidden = !hasToggle
       leading.constant = hasToggle ? 8 : 16
     }
   }
+  var inChanges = false {
+    didSet {
+      openInEditor.isHidden = !inChanges || !opensExternally
+    }
+  }
 
   private let badge = StatusBadgeView()
   private let path = label()
   private let stats = label()
+  private let note = label()
+  private var flashing = 0
+  private let dot = DirtyDotView(id: "diff.dirty", label: "Unsaved changes")
+  private let spinner = NSProgressIndicator()
   private var leading: NSLayoutConstraint!
   private var counted: (UUID, Int, Int)?
   private var tooLarge = false
+  private var opensExternally = false
 
   init() {
     super.init(frame: .zero)
     toggle.isHidden = true
     toggle.target = self
     toggle.action = #selector(onTogglePress)
+    save.isHidden = true
+    save.isEnabled = false
+    save.target = self
+    save.action = #selector(onSavePress)
+    edit.isHidden = true
+    edit.target = self
+    edit.action = #selector(onEditPress)
+    dot.isHidden = true
+    spinner.style = .spinning
+    spinner.controlSize = .mini
+    spinner.isDisplayedWhenStopped = false
+    spinner.isHidden = true
+    spinner.setAccessibilityIdentifier("diff.saving")
+    spinner.setAccessibilityLabel("Saving")
+    openInEditor.isHidden = true
+    openInEditor.action = #selector(AppDelegate.openInEditor)
     fullFile.isHidden = true
     fullFile.target = self
     fullFile.action = #selector(onFullFilePress)
     NotificationCenter.default.addObserver(self, selector: #selector(syncFullFile), name: DiffOptions.changed, object: nil)
     syncFullFile()
+    note.isHidden = true
+    note.font = .systemFont(ofSize: 11.5)
+    note.textColor = Theme.muted
+    note.lineBreakMode = .byTruncatingTail
+    note.setContentCompressionResistancePriority(.defaultLow - 1, for: .horizontal)
+    note.setAccessibilityIdentifier("diff.readOnlyNote")
+    note.cell?.setAccessibilityIdentifier("diff.readOnlyNote")
     path.setAccessibilityIdentifier("diff.path")
     path.cell?.setAccessibilityIdentifier("diff.path")
     path.lineBreakMode = .byTruncatingHead
@@ -44,7 +87,7 @@ final class DiffHeader: NSView {
     let spacer = NSView()
     spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
     spacer.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-    let row = NSStackView(views: [toggle, badge, path, stats, spacer, fullFile])
+    let row = NSStackView(views: [toggle, badge, path, dot, spinner, stats, note, spacer, edit, save, openInEditor, fullFile])
     row.orientation = .horizontal
     row.alignment = .centerY
     row.spacing = 8
@@ -58,6 +101,16 @@ final class DiffHeader: NSView {
       row.centerYAnchor.constraint(equalTo: centerYAnchor),
       toggle.widthAnchor.constraint(equalToConstant: 28),
       toggle.heightAnchor.constraint(equalToConstant: 26),
+      edit.widthAnchor.constraint(equalToConstant: 28),
+      edit.heightAnchor.constraint(equalToConstant: 26),
+      save.widthAnchor.constraint(equalToConstant: 28),
+      save.heightAnchor.constraint(equalToConstant: 26),
+      dot.widthAnchor.constraint(equalToConstant: DirtyDotView.size),
+      dot.heightAnchor.constraint(equalToConstant: DirtyDotView.size),
+      spinner.widthAnchor.constraint(equalToConstant: 12),
+      spinner.heightAnchor.constraint(equalToConstant: 12),
+      openInEditor.widthAnchor.constraint(equalToConstant: 28),
+      openInEditor.heightAnchor.constraint(equalToConstant: 26),
       fullFile.widthAnchor.constraint(equalToConstant: 28),
       fullFile.heightAnchor.constraint(equalToConstant: 26),
       badge.widthAnchor.constraint(equalToConstant: 18),
@@ -71,6 +124,14 @@ final class DiffHeader: NSView {
 
   @objc private func onTogglePress() {
     onToggle?()
+  }
+
+  @objc private func onSavePress() {
+    onSave?()
+  }
+
+  @objc private func onEditPress() {
+    onEdit?()
   }
 
   @objc private func onFullFilePress() {
@@ -88,7 +149,38 @@ final class DiffHeader: NSView {
     fullFile.restTint = on ? Theme.accent : Theme.muted
   }
 
-  func show(file: (any FileItem)?, path value: String?, diff: DiffDocument?) {
+  func show(
+    file: (any FileItem)?,
+    path value: String?,
+    diff: DiffDocument?,
+    dirty: Bool = false,
+    saving: Bool = false,
+    editing: Bool = false
+  ) {
+    save.isHidden = diff?.editable != true
+    edit.isHidden = !inChanges || value == nil || diff == nil
+    edit.isEnabled = editing || diff?.editable == true
+    edit.alphaValue = edit.isEnabled ? 1 : 0.4
+    edit.restTint = editing ? Theme.accent : Theme.muted
+    let editLabel = editing ? "Back to Diff" : "Edit File"
+    edit.toolTip = diff?.readOnlyNote ?? editLabel
+    edit.setAccessibilityLabel(editLabel)
+    edit.cell?.setAccessibilityLabel(editLabel)
+    edit.image?.accessibilityDescription = editLabel
+    opensExternally = value != nil && file?.kind != .deleted
+    openInEditor.isHidden = !inChanges || !opensExternally
+    save.isEnabled = dirty && !saving
+    save.alphaValue = save.isEnabled ? 1 : 0.4
+    dot.isHidden = !dirty
+    note.stringValue = diff?.readOnlyNote ?? ""
+    note.setAccessibilityLabel(diff?.readOnlyNote)
+    note.isHidden = value == nil || diff?.readOnlyNote == nil
+    spinner.isHidden = !saving
+    if saving {
+      spinner.startAnimation(nil)
+    } else {
+      spinner.stopAnimation(nil)
+    }
     guard let value else {
       badge.isHidden = true
       path.isHidden = true
@@ -131,6 +223,19 @@ final class DiffHeader: NSView {
     stats.isHidden = false
   }
 
+  func flashReadOnlyNote() {
+    guard !note.isHidden else { return }
+    report("readonly-note-flash")
+    flashing += 1
+    let current = flashing
+    note.textColor = Theme.statusModified
+    Task { [weak self] in
+      try? await Task.sleep(for: .milliseconds(600))
+      guard let self, flashing == current else { return }
+      note.textColor = Theme.muted
+    }
+  }
+
   private static func label() -> NSTextField {
     let field = NSTextField(labelWithString: "")
     field.isSelectable = false
@@ -169,6 +274,36 @@ final class DiffHeader: NSView {
       attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: Theme.text]
     ))
     return result
+  }
+}
+
+@MainActor
+final class DirtyDotView: NSView {
+  static let size: CGFloat = 7
+
+  init(id: String, label: String) {
+    super.init(frame: .zero)
+    wantsLayer = true
+    setAccessibilityElement(true)
+    setAccessibilityRole(.image)
+    setAccessibilityIdentifier(id)
+    setAccessibilityLabel(label)
+    toolTip = label
+  }
+
+  required init?(coder: NSCoder) {
+    nil
+  }
+
+  override var wantsUpdateLayer: Bool {
+    true
+  }
+
+  override func updateLayer() {
+    effectiveAppearance.performAsCurrentDrawingAppearance {
+      layer?.backgroundColor = Theme.statusModified.cgColor
+    }
+    layer?.cornerRadius = Self.size / 2
   }
 }
 

@@ -4,9 +4,32 @@ import AppKit
 final class DiffPaneController: NSViewController {
   let header = DiffHeader()
   private let hair = HairView()
-  private let table = DiffTableView()
+  let table = DiffTableView()
+  var changes: ChangesModel? {
+    didSet {
+      header.inChanges = changes != nil
+      header.onSave = { [weak changes] in
+        Task {
+          await changes?.save()
+        }
+      }
+      header.onEdit = { [weak changes] in changes?.toggleEdit() }
+      table.onDoubleClick = { [weak changes] line in changes?.beginEdit(line: line) }
+      changes?.onRefused = { [weak header] in header?.flashReadOnlyNote() }
+      changes?.onWrite = { [weak self] in self?.editor?.textView.breakUndoCoalescing() }
+      changes?.caretLine = { [weak self] in
+        guard let editor = self?.editor, editor.session != nil else { return nil }
+        return editor.caretLine
+      }
+      changes?.visibleLine = { [weak table] in table?.topLineNumber().map(Int.init) }
+      EditSteps.pane = self
+    }
+  }
   private let message = DiffMessageView()
   private let blank = NSView()
+  private(set) var editor: FileEditorView?
+  private(set) var editRevision = -1
+  private var reveal: (line: Int, after: UUID?)?
 
   override func loadView() {
     let root = NSView()
@@ -44,10 +67,18 @@ final class DiffPaneController: NSViewController {
     path: String?,
     diff: DiffDocument?,
     error: String?,
+    dirty: Bool = false,
+    saving: Bool = false,
+    editing: EditSession? = nil,
     onShown: @escaping @MainActor () -> Void
   ) {
     _ = self.view
-    header.show(file: file, path: path, diff: diff)
+    header.show(file: file, path: path, diff: diff, dirty: dirty, saving: saving, editing: editing != nil)
+    if let editing {
+      showEditor(editing)
+      return
+    }
+    hideEditor()
     let text: String? = if let error {
       error
     } else if let diff, diff.tooLarge {
@@ -69,7 +100,79 @@ final class DiffPaneController: NSViewController {
     header.fullFile.isHidden = !showTable
     if showTable, let diff {
       table.show(diff, onShown: onShown)
+      if let reveal, reveal.after != diff.id {
+        self.reveal = nil
+        table.reveal(line: reveal.line)
+      }
     }
+  }
+
+  private func showEditor(_ session: EditSession) {
+    let editor = editor ?? makeEditor()
+    table.isHidden = true
+    message.isHidden = true
+    blank.isHidden = true
+    header.fullFile.isHidden = true
+    editor.isHidden = false
+    guard let changes, changes.editRevision != editRevision else { return }
+    editRevision = changes.editRevision
+    editor.attach(session, line: changes.takeEditLine(), started: changes.editStart)
+  }
+
+  private func hideEditor() {
+    guard let editor, !editor.isHidden else { return }
+    editor.detach()
+    editor.isHidden = true
+    editRevision = -1
+    if let line = changes?.takeEditLine() {
+      reveal = (line, table.document?.id)
+    }
+  }
+
+  private func makeEditor() -> FileEditorView {
+    let editor = FileEditorView()
+    editor.translatesAutoresizingMaskIntoConstraints = false
+    view.addSubview(editor)
+    NSLayoutConstraint.activate([
+      editor.topAnchor.constraint(equalTo: hair.bottomAnchor),
+      editor.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      editor.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      editor.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+    ])
+    editor.onEscape = { [weak self] in self?.changes?.endEdit() }
+    editor.onEdited = { [weak self] in self?.changes?.editChanged() }
+    editor.loadBase = { [weak self] path in await self?.changes?.headText(path: path) }
+    self.editor = editor
+    view.layoutSubtreeIfNeeded()
+    return editor
+  }
+
+  func doubleClick(line: Int) -> Bool {
+    guard EditMetrics.enabled, let row = table.row(forLine: line), let window = view.window else { return false }
+    let list = table.table
+    list.scrollRowToVisible(row)
+    list.layoutSubtreeIfNeeded()
+    let rect = list.rect(ofRow: row)
+    let point = list.convert(NSPoint(x: rect.minX + 160, y: rect.midY), to: nil)
+    for clicks in 1...2 {
+      let event = { (type: NSEvent.EventType) in
+        NSEvent.mouseEvent(
+          with: type,
+          location: point,
+          modifierFlags: [],
+          timestamp: ProcessInfo.processInfo.systemUptime,
+          windowNumber: window.windowNumber,
+          context: nil,
+          eventNumber: 0,
+          clickCount: clicks,
+          pressure: type == .leftMouseDown ? 1 : 0
+        )
+      }
+      guard let down = event(.leftMouseDown), let up = event(.leftMouseUp) else { return false }
+      NSApp.postEvent(down, atStart: false)
+      NSApp.postEvent(up, atStart: false)
+    }
+    return true
   }
 }
 
@@ -168,6 +271,7 @@ enum DiffMetrics {
 final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
   let table = NSTableView()
   var document: DiffDocument?
+  var onDoubleClick: ((Int) -> Void)?
   private var base: DiffDocument?
   var cache: [Int: DiffText] = [:]
   var task: Task<Void, Never>?
@@ -192,6 +296,8 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     table.dataSource = self
     table.delegate = self
     table.setAccessibilityIdentifier("diff.view")
+    table.target = self
+    table.doubleAction = #selector(doubleClicked)
     documentView = table
     NotificationCenter.default.addObserver(self, selector: #selector(fullFileChanged), name: DiffOptions.changed, object: nil)
     hasVerticalScroller = true
@@ -224,6 +330,12 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
       autoExpand()
     }
     onShown()
+    guard EditSteps.waiting else { return }
+    let pending = task
+    Task {
+      await pending?.value
+      EditSteps.tableSettled()
+    }
   }
 
   @objc private func fullFileChanged() {
@@ -244,7 +356,64 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     autoExpand()
   }
 
-  private func topLineNumber() -> UInt32? {
+  @objc private func doubleClicked() {
+    let row = table.clickedRow
+    guard let document, document.rows.indices.contains(row), let line = line(at: row, in: document) else { return }
+    onDoubleClick?(line)
+  }
+
+  private func line(at row: Int, in document: DiffDocument) -> Int? {
+    func newNo(_ index: Int) -> Int? {
+      guard case .line(let line) = document.rows[index], let number = line.newNo else { return nil }
+      return Int(number)
+    }
+    guard case .line = document.rows[row] else { return nil }
+    if let number = newNo(row) {
+      return number
+    }
+    for index in row..<document.rows.count {
+      if case .hunk = document.rows[index] {
+        break
+      }
+      if let number = newNo(index) {
+        return number
+      }
+    }
+    for index in stride(from: row, through: 0, by: -1) {
+      if let number = newNo(index) {
+        return number + 1
+      }
+    }
+    return 1
+  }
+
+  func row(forLine number: Int) -> Int? {
+    document?.rows.firstIndex { row in
+      guard case .line(let line) = row else { return false }
+      return line.newNo == UInt32(number)
+    }
+  }
+
+  func reveal(line number: Int) {
+    let pending = task
+    Task {
+      await pending?.value
+      guard let document else { return }
+      let row = document.rows.firstIndex { row in
+        guard case .line(let line) = row, let newNo = line.newNo else { return false }
+        return newNo >= number
+      }
+      guard let row else { return }
+      let y = table.rect(ofRow: row).midY - contentView.bounds.height / 2
+      contentView.scroll(to: NSPoint(x: 0, y: max(0, y)))
+      reflectScrolledClipView(contentView)
+      if EditMetrics.enabled {
+        report("diff-reveal line=\(number) top=\(topLineNumber().map(String.init) ?? "-")")
+      }
+    }
+  }
+
+  func topLineNumber() -> UInt32? {
     guard let document else { return nil }
     let visible = table.rows(in: table.visibleRect)
     for index in visible.location..<min(document.rows.count, NSMaxRange(visible)) {
@@ -515,6 +684,7 @@ private final class DiffLineView: NSView {
   var row: DiffDocument.Row? {
     didSet {
       layoutButtons()
+      describe()
     }
   }
   var digits = 3
@@ -579,6 +749,21 @@ private final class DiffLineView: NSView {
       button.frame = NSRect(x: 0, y: y, width: width, height: h)
       button.onPress = { [weak self] in self?.onPress?($0) }
     }
+  }
+
+  private func describe() {
+    guard case .some(.line(let line)) = row else {
+      setAccessibilityElement(false)
+      return
+    }
+    let kind = switch line.kind {
+    case .added: "added"
+    case .removed: "removed"
+    case .context: "context"
+    }
+    setAccessibilityElement(true)
+    setAccessibilityRole(.row)
+    setAccessibilityLabel("line \((line.newNo ?? line.oldNo).map(String.init) ?? ""), \(kind)")
   }
 
   private static func isShort(_ row: DiffDocument.Row) -> Bool {

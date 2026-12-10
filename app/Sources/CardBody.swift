@@ -17,6 +17,7 @@ final class CardBodyController: NSViewController {
 
   override func loadView() {
     addChild(diffPane)
+    diffPane.changes = model.changes
     let root = NSView()
     root.translatesAutoresizingMaskIntoConstraints = false
     for view in [diffPane.view, empty] {
@@ -63,6 +64,9 @@ final class CardBodyController: NSViewController {
           path: path,
           diff: changes.diff.flatMap { $0.path == path ? $0 : nil },
           error: changes.diffError,
+          dirty: path != nil && changes.dirtyPath == path,
+          saving: changes.saving,
+          editing: changes.isEditing ? changes.session : nil,
           onShown: { changes.diffShown() }
         )
       }

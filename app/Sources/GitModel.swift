@@ -37,6 +37,7 @@ final class GitModel {
   var worktreesShown = false
 
   @ObservationIgnored var onChanged: (@MainActor () -> Void)?
+  @ObservationIgnored var beforeRewrite: (@MainActor (GitOperation, @escaping @MainActor () -> Void) -> Void)?
   @ObservationIgnored var onOpenWorktree: (@MainActor (String) -> Void)?
   @ObservationIgnored private var repo: Repo?
   @ObservationIgnored private var generation = 0
@@ -186,11 +187,28 @@ final class GitModel {
     perform(.sync(op))
   }
 
-  private func checkout(name: String) {
+  func checkout(name: String) {
     perform(.checkout(name))
   }
 
   private func perform(_ op: GitOperation, background: Bool = false) {
+    guard let key, running[key] == nil else { return }
+    switch op {
+    case .checkout, .sync(.pull):
+      guard let beforeRewrite else {
+        start(op, background: background)
+        return
+      }
+      beforeRewrite(op) { [weak self] in
+        guard let self, self.key == key else { return }
+        start(op, background: background)
+      }
+    case .sync:
+      start(op, background: background)
+    }
+  }
+
+  private func start(_ op: GitOperation, background: Bool) {
     guard let repo, let key, running[key] == nil else { return }
     running[key] = op
     operation = op
@@ -289,7 +307,7 @@ final class GitModel {
     }
   }
 
-  private static func name(_ op: GitOperation) -> String {
+  static func name(_ op: GitOperation) -> String {
     switch op {
     case .checkout:
       "checkout"

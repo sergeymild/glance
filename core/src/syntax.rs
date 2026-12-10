@@ -9,7 +9,7 @@ pub const MAX_LINE_BYTES: usize = 1000;
 pub const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_FILE_LINES: usize = 20000;
 
-const NAMES: &[(&str, TokenKind)] = &[
+pub(crate) const NAMES: &[(&str, TokenKind)] = &[
     ("keyword", TokenKind::Keyword),
     ("conditional", TokenKind::Keyword),
     ("repeat", TokenKind::Keyword),
@@ -131,6 +131,40 @@ fn lang_of(path: &str) -> Option<Lang> {
     })
 }
 
+#[derive(uniffi::Enum, Clone, Debug, PartialEq, Eq)]
+pub enum CommentStyle {
+    Line { token: String },
+    Block { open: String, close: String },
+}
+
+pub fn comment_style(path: &str) -> Option<CommentStyle> {
+    let line = |token: &str| CommentStyle::Line {
+        token: token.to_string(),
+    };
+    let block = |open: &str, close: &str| CommentStyle::Block {
+        open: open.to_string(),
+        close: close.to_string(),
+    };
+    Some(match lang_of(path)? {
+        Lang::JavaScript
+        | Lang::TypeScript
+        | Lang::Tsx
+        | Lang::Swift
+        | Lang::Kotlin
+        | Lang::Java
+        | Lang::Rust
+        | Lang::Go
+        | Lang::Scss
+        | Lang::ObjC
+        | Lang::C
+        | Lang::Cpp => line("//"),
+        Lang::Python | Lang::Ruby | Lang::Yaml | Lang::Bash => line("#"),
+        Lang::Css => block("/*", "*/"),
+        Lang::Html | Lang::Markdown => block("<!--", "-->"),
+        Lang::Json => return None,
+    })
+}
+
 fn build(lang: Lang) -> Option<HighlightConfiguration> {
     let (language, query): (Language, String) = match lang {
         Lang::JavaScript => (
@@ -248,6 +282,10 @@ pub fn warm_up() {
     for lang in ALL {
         config(lang);
     }
+}
+
+pub(crate) fn config_for(path: &str) -> Option<&'static HighlightConfiguration> {
+    lang_of(path).and_then(config)
 }
 
 pub fn supports(path: &str) -> bool {

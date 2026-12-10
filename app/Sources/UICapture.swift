@@ -15,7 +15,7 @@ enum UICapture {
 
   static func schedule() {
     let args = LaunchArgs.current
-    guard !scheduled, args.snapshot != nil || args.dumpAx != nil else { return }
+    guard !scheduled, args.snapshot != nil || args.dumpAx != nil, !args.steps.contains(.capture) else { return }
     scheduled = true
     Task {
       try? await Task.sleep(for: .seconds(1.5))
@@ -29,6 +29,22 @@ enum UICapture {
     Task {
       try? await Task.sleep(for: .seconds(2))
       schedule()
+    }
+  }
+
+  static func captureNow() async {
+    await Task.yield()
+    let args = LaunchArgs.current
+    let windows = NSApp.windows.filter { $0.isVisible }
+    guard let main = windows.first(where: { $0.canBecomeMain }) else { return }
+    if let path = args.snapshot {
+      snapshot(main, to: path)
+    }
+    if let path = args.dumpAx {
+      var warm: [String] = []
+      dump(main, depth: 0, into: &warm)
+      try? await Task.sleep(for: .seconds(1))
+      write(path, [main] + [main.attachedSheet].compactMap { $0 })
     }
   }
 
@@ -67,15 +83,46 @@ enum UICapture {
       let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)
     else { return }
     view.cacheDisplay(in: view.bounds, to: rep)
+    if
+      let sheet = window.attachedSheet,
+      let sheetView = sheet.contentView?.superview ?? sheet.contentView,
+      let sheetRep = sheetView.bitmapImageRepForCachingDisplay(in: sheetView.bounds),
+      let context = NSGraphicsContext(bitmapImageRep: rep)
+    {
+      sheetView.cacheDisplay(in: sheetView.bounds, to: sheetRep)
+      let origin = NSPoint(x: sheet.frame.minX - window.frame.minX, y: sheet.frame.minY - window.frame.minY)
+      NSGraphicsContext.saveGraphicsState()
+      NSGraphicsContext.current = context
+      let rect = NSRect(origin: origin, size: sheetView.bounds.size)
+      sheet.effectiveAppearance.performAsCurrentDrawingAppearance {
+        NSColor.windowBackgroundColor.setFill()
+        rect.fill()
+      }
+      sheetRep.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: false, hints: nil)
+      NSGraphicsContext.restoreGraphicsState()
+    }
     guard let data = rep.representation(using: .png, properties: [:]) else { return }
     try? data.write(to: URL(fileURLWithPath: path))
     report("snapshot=\(path)")
   }
 
+  private static let legacyNames = [
+    "accessibilityRole": "AXRole",
+    "accessibilityIdentifier": "AXIdentifier",
+    "accessibilityLabel": "AXDescription",
+    "accessibilityValue": "AXValue",
+    "accessibilityChildren": "AXChildren",
+  ]
+
   private static func dump(_ element: Any, depth: Int, into lines: inout [String]) {
     guard let object = element as? NSObject else { return }
     func value(_ key: String) -> Any? {
-      object.responds(to: Selector(key)) ? object.value(forKey: key) : nil
+      if object.responds(to: Selector(key)) {
+        return object.value(forKey: key)
+      }
+      let legacy = NSSelectorFromString("accessibilityAttributeValue:")
+      guard let name = legacyNames[key], object.responds(to: legacy) else { return nil }
+      return object.perform(legacy, with: name)?.takeUnretainedValue()
     }
     let role = value("accessibilityRole") as? String ?? "-"
     let id = value("accessibilityIdentifier") as? String ?? ""
@@ -83,9 +130,10 @@ enum UICapture {
     let f = (value("accessibilityFrame") as? NSValue)?.rectValue ?? .zero
     let frame = "\(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))x\(Int(f.height))"
     let enabled = value("isAccessibilityEnabled") as? Bool ?? true
-    let current = (value("accessibilityValue") as? String).map { " value=\($0)" } ?? ""
+    let current = (value("accessibilityValue") as? String).map { " value=\($0.replacingOccurrences(of: "\n", with: "\\n"))" } ?? ""
+    let selected = (object as? NSTableView).map { " selectedRow=\($0.selectedRow)" } ?? ""
     let indent = String(repeating: "  ", count: depth)
-    lines.append("\(indent)\(role) id=\(id) label=\(label) frame=\(frame) enabled=\(enabled)\(current)")
+    lines.append("\(indent)\(role) id=\(id) label=\(label) frame=\(frame) enabled=\(enabled)\(current)\(selected)")
     for child in value("accessibilityChildren") as? [Any] ?? [] {
       dump(child, depth: depth + 1, into: &lines)
     }

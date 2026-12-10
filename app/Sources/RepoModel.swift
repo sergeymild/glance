@@ -78,6 +78,11 @@ final class RepoModel {
     git.onChanged = { [weak self] in
       self?.reload()
     }
+    git.beforeRewrite = { [weak self] op, proceed in
+      guard let self else { return }
+      changes.requestLeave(GitModel.name(op), then: proceed)
+    }
+    EditSteps.model = self
     git.onOpenWorktree = { [weak self] path in
       self?.open(path: path, started: .now)
     }
@@ -236,6 +241,12 @@ final class RepoModel {
   }
 
   func open(path: String, commit: String? = nil, file: String? = nil, started: ContinuousClock.Instant? = nil) {
+    changes.requestLeave("repo") { [weak self] in
+      self?.load(path: path, commit: commit, file: file, started: started)
+    }
+  }
+
+  private func load(path: String, commit: String?, file: String?, started: ContinuousClock.Instant?) {
     let path = RepositoryList.normalize(path)
     let begin = started ?? .now
     openTask?.cancel()
@@ -268,28 +279,8 @@ final class RepoModel {
   ) {
     switch result {
     case .success(let opened):
-      let keep = path == self.path
-      reset()
-      self.repo = opened.repo
-      self.path = path
-      self.name = opened.name
-      tab = tabs[path] ?? .changes
-      filterShown = false
-      historyFilter = historyFilters[path] ?? []
-      changes.attach(opened.repo, filter: changesFilters[path] ?? [], started: begin, prefetched: opened.changes)
-      git.attach(opened.repo, keep: keep)
-      modules.attach(path)
-      branch = opened.head.branch ?? String(opened.head.sha.prefix(9))
-      headSha = opened.head.sha
-      append(opened.page)
-      switchStart = started
-      loadedAt = .now
-      defaults.set(path, forKey: lastRepoKey)
-      repositories.add(path)
-      if tab == .history {
-        selectCommit(commit ?? opened.page.first?.id, file: file, prefetched: opened.history)
-      } else {
-        launchCommit = (commit, file)
+      changes.requestLeave("repo") { [weak self] in
+        self?.show(opened, path: path, commit: commit, file: file, started: started, begin: begin)
       }
     case .failure(let error):
       if RepositoryList.isGone(path) {
@@ -310,7 +301,47 @@ final class RepoModel {
     }
   }
 
+  private func show(
+    _ opened: Opened,
+    path: String,
+    commit: String?,
+    file: String?,
+    started: ContinuousClock.Instant?,
+    begin: ContinuousClock.Instant
+  ) {
+    let keep = path == self.path
+    reset()
+    self.repo = opened.repo
+    self.path = path
+    self.name = opened.name
+    tab = tabs[path] ?? .changes
+    filterShown = false
+    historyFilter = historyFilters[path] ?? []
+    changes.attach(opened.repo, filter: changesFilters[path] ?? [], started: begin, prefetched: opened.changes)
+    git.attach(opened.repo, keep: keep)
+    modules.attach(path)
+    branch = opened.head.branch ?? String(opened.head.sha.prefix(9))
+    headSha = opened.head.sha
+    append(opened.page)
+    switchStart = started
+    loadedAt = .now
+    defaults.set(path, forKey: lastRepoKey)
+    repositories.add(path)
+    if tab == .history {
+      selectCommit(commit ?? opened.page.first?.id, file: file, prefetched: opened.history)
+    } else {
+      launchCommit = (commit, file)
+    }
+  }
+
   func selectTab(_ next: RepoTab) {
+    guard next != tab else { return }
+    changes.requestLeave("tab") { [weak self] in
+      self?.show(tab: next)
+    }
+  }
+
+  private func show(tab next: RepoTab) {
     guard next != tab else { return }
     tab = next
     filterShown = false
@@ -339,8 +370,8 @@ final class RepoModel {
   }
 
   func setChangesFilter(_ next: StatusFilter) {
-    changes.setFilter(next)
-    if let path {
+    changes.setFilter(next) { [weak self] in
+      guard let self, let path else { return }
       changesFilters[path] = next
     }
   }
