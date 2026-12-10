@@ -13,7 +13,7 @@ Glance is a read-and-sync git client: it shows changes, history and diffs, switc
 ## Layout
 
 - `core/` is the Rust library: gix for reads, system git for checkout, fetch, pull and push, exposed to Swift through uniffi.
-- `app/` is the SwiftUI app. `app/project.yml` is the xcodegen spec; the Xcode project is generated and not committed.
+- `app/` is the AppKit app. `app/project.yml` is the xcodegen spec; the Xcode project is generated and not committed.
 - `script/` holds the build, install, packaging and performance scripts.
 
 ## Build and test

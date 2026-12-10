@@ -1,8 +1,8 @@
 # Glance
 
-A native macOS git client for looking at work: what changed in the working copy, what is in the history, what a diff looks like. It is a fast replacement for GitHub Desktop when you review code rather than commit it.
+A native macOS git client for looking at work: what changed in the working copy, what is in the history, what a diff looks like, and a quick fix in place. It is a fast replacement for GitHub Desktop when you review code rather than commit it.
 
-The core is written in Rust (gix for reads, the system `git` for checkout, fetch, pull and push) and the UI is SwiftUI.
+The core is written in Rust (gix for reads, the system `git` for checkout, fetch, pull and push) and the UI is AppKit.
 
 ![Changes tab, dark](docs/screenshots/changes-dark.png)
 
@@ -10,10 +10,14 @@ The core is written in Rust (gix for reads, the system `git` for checkout, fetch
 
 ![Changes tab, light](docs/screenshots/changes-light.png)
 
+![Edit mode, dark](docs/screenshots/edit-dark.png)
+
+![Edit mode, light](docs/screenshots/edit-light.png)
+
 ## Why
 
 - Fast. Startup, opening a repository and showing its changes are measured and held to budgets (see [Performance budgets](#performance-budgets)). Large repositories with thousands of changed files stay responsive.
-- Native. Real macOS controls, a Liquid Glass toolbar, system appearance, no web view.
+- Native. AppKit controls, system appearance and themes, no web view.
 - Small. The app is about 50 MB on disk, against 1.1 GB for GitHub Desktop, and it uses about a third of the memory.
 - Live. The Changes tab follows the working copy through FSEvents; no manual refresh needed.
 
@@ -23,6 +27,8 @@ The core is written in Rust (gix for reads, the system `git` for checkout, fetch
 - History tab: commit list, per-commit file list and diffs.
 - Diffs with tree-sitter syntax highlighting, word-level change marks inside modified lines and context expansion.
 - Status filter on every changed files list.
+- Edit mode: change the whole file in place from its diff (see [Editing](#editing)).
+- Themes: light and dark themes from the View menu, plus your own as JSON files (View → Open Themes Folder).
 - Branches: switch and check out branches with ahead/behind counts.
 - Worktrees: switch between linked worktrees of a repository.
 - Nested repositories ("Module") shown next to the parent.
@@ -34,7 +40,7 @@ The core is written in Rust (gix for reads, the system `git` for checkout, fetch
 
 ### Performance
 
-Measured on an Apple M5 Max, macOS 27.2.1, Glance 0.1.0 against GitHub Desktop 3.7.2 (official arm64 build, fresh profile). Warm runs: timings are medians of 7 launches (14 for History), memory and CPU medians of 3. Two repositories: a generated one with 5,000 commits and 4,001 changed files, and a clone of [git/git](https://github.com/git/git) (83,252 commits) with 50 edited files. Times are counted from process start; Desktop was timed through its DevTools protocol by polling the rendered DOM, Glance from its own log. For "select a commit", Glance was launched straight onto the commit (no click), Desktop got a synthetic click in its DOM; Desktop also ran its usual background fetch and had the DevTools port open during the runs.
+Measured on an Apple M5 Max, macOS 27.2.1, Glance 0.1.0 (the 0.2.0 timings are in [Performance budgets](#performance-budgets)) against GitHub Desktop 3.7.2 (official arm64 build, fresh profile). Warm runs: timings are medians of 7 launches (14 for History), memory and CPU medians of 3. Two repositories: a generated one with 5,000 commits and 4,001 changed files, and a clone of [git/git](https://github.com/git/git) (83,252 commits) with 50 edited files. Times are counted from process start; Desktop was timed through its DevTools protocol by polling the rendered DOM, Glance from its own log. For "select a commit", Glance was launched straight onto the commit (no click), Desktop got a synthetic click in its DOM; Desktop also ran its usual background fetch and had the DevTools port open during the runs.
 
 | | Glance | GitHub Desktop |
 |---|---|---|
@@ -60,6 +66,7 @@ Desktop prefetches history while it shows Changes, so switching to its History t
 | History and commit diffs | ✓ | ✓ |
 | Syntax highlighting in diffs | ✓ | ✓ |
 | Context expansion in diffs | ✓ | ✓ |
+| Edit a file in the app | ✓ | — |
 | Switch / check out branches | ✓ | ✓ |
 | Fetch, pull, push | ✓ | ✓ |
 | Switch worktrees | ✓ | ✓ |
@@ -80,7 +87,7 @@ Desktop prefetches history while it shows Changes, so switching to its History t
 
 ## What Glance doesn't do
 
-- Commit, stage, unstage or discard changes.
+- Commit, stage, unstage or discard changes (it can edit a file in place, nothing more).
 - Stash.
 - Create, delete or rename branches.
 - Create, rename or delete worktrees.
@@ -129,6 +136,8 @@ open "glance://open?path=%2FUsers%2Fme%2Fproject&tab=changes"
 | ⌘T | Switch repository |
 | ⌘1 / ⌘2 | Changes / History tab |
 | ⌘B | Show branches |
+| ⌘E | Edit the file |
+| ⇧⌘O | Open the file in its default app |
 | ⌘P | Push |
 | ⇧⌘P | Pull |
 | ⇧⌘T | Fetch |
@@ -137,6 +146,30 @@ open "glance://open?path=%2FUsers%2Fme%2Fproject&tab=changes"
 | ⇧⌘F | Show in Finder |
 
 Repository, Copy Path copies the repository path.
+
+## Editing
+
+On the Changes tab you can edit the whole file the diff shows. Double-click a diff line, press the Edit button or ⌘E; Esc, ⌘E or the same button leaves Edit mode and saves. Editing writes the working file on disk; it never stages anything or makes a commit.
+
+- Syntax highlighting with tree-sitter, line numbers and change bars against HEAD in the gutter. Line numbers roll to their new values as lines are inserted.
+- Find (⌘F) in the file; with a one-line selection it searches for that text right away. Undo and redo.
+- Comment toggle (⌘/) that knows the language, with block comments for CSS, HTML and Markdown.
+- Saves are byte-exact: CRLF line endings and a BOM are kept. A dot marks unsaved changes.
+- Changes are saved when you leave: another file, tab, repository, a pull, a branch switch, closing the window or quitting.
+- If the file changes on disk while you edit, a sheet asks whether to keep your version or use the disk version.
+- Files that cannot be edited here (deleted, binary, conflicted, symlinks, not UTF-8, empty, too large or with a very long line) say why next to the Edit button.
+
+| Shortcut | Action |
+|---|---|
+| Double-click a diff line | Edit the file at that line |
+| ⌘E | Enter or leave Edit mode |
+| Esc | Leave Edit mode |
+| ⌘S | Save |
+| ⌘F | Find |
+| ⌘G / ⇧⌘G | Find next / previous |
+| ⌘/ | Toggle comment |
+| ⌘Z / ⇧⌘Z | Undo / redo |
+| ⇧⌘O | Open the file in its default app |
 
 ## Build from source
 
@@ -172,16 +205,21 @@ Core tests:
 
 Core read paths (`core/tests/perf.rs`, median of 9 runs): opening a repository and HEAD 10 ms, working changes 60 ms, a modified-file diff 10 ms, a diff of a 5000-line file with highlighting 150 ms, a history page 10 ms, a commit and its diffs 10 ms, context expansion 75 ms, branches 20 ms.
 
-App timings:
+App timings, measured on an Apple M5 Max (Glance 0.2.0):
 
-| Metric | Budget |
-|---|---|
-| Changes open | 300 ms |
-| Startup to first Changes | 500 ms |
-| Changes refresh | 200 ms |
-| First commits | 700 ms |
-| Commit open | 150 ms |
-| Diff open | 100 ms |
+| Metric | Measured | Budget |
+|---|---|---|
+| Changes open | 34 ms | 300 ms |
+| Startup to first Changes | 191 ms | 210 ms |
+| First diff | 193 ms | 210 ms |
+| Changes refresh | 41 ms | 200 ms |
+| First commits | 230 ms | 700 ms |
+| Commit open | 75 ms | 150 ms |
+| Diff open | under 1 ms | 100 ms |
+| Start editing a 20,000-line file | 24 ms | 50 ms |
+| Keystroke in the editor (p95) | 4.9 ms | 8 ms |
+| Syntax highlight after a keystroke (p95) | 15 ms | 30 ms |
+| Save | 8 ms | 150 ms |
 
 ## Contributing
 
