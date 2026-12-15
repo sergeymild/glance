@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+here="$(cd "$(dirname "$0")" && pwd)"
+printf '%s\n' "$*" >> "$here/ssh.log"
+if [ "${1:-}" = -G ] && [ -n "${2:-}" ]; then
+  alias="$2"
+  real="$(awk -v a="$alias" '$1 == a { print $2 }' "$here/ssh-hosts" 2> /dev/null | head -1)"
+  echo "user git"
+  echo "hostname ${real:-$alias}"
+  echo "port 22"
+  if grep -qxF "$alias" "$here/ssh-cloudflare" 2> /dev/null; then
+    echo "proxycommand cloudflared access ssh --hostname %h"
+  fi
+  exit 0
+fi
+case " $* " in
+  *" personal_access_token "*)
+    if [ -f "$here/require-cf-ssh" ] && [ ! -s "$here/cf-token" ]; then
+      echo "Please login: https://team.cloudflareaccess.com/cdn-cgi/access/cli?token=x" >&2
+      exit 255
+    fi
+    if [ -f "$here/stale-once" ]; then
+      rm -f "$here/stale-once"
+      echo "Token: glpat-stale0000"
+      echo "Scopes: api"
+      echo "Expires: 2099-01-01"
+      exit 0
+    fi
+    echo "Token: glpat-fake0123abc"
+    echo "Scopes: api"
+    echo "Expires: 2099-01-01"
+    exit 0
+    ;;
+esac
+echo "ssh: fake only answers -G and personal_access_token" >&2
+exit 255

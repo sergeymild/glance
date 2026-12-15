@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+here="$(cd "$(dirname "$0")" && pwd)"
+source "$here/fake.env"
+echo $$ >> "$here/fake.pids"
+
+if [ "${1:-}" = --version ]; then
+  echo "2.1.346 (Claude Code)"
+  exit 0
+fi
+if [ "${1:-}" = --help ]; then
+  echo "Usage: claude [options]"
+  echo "  -p, --print    Print response and exit"
+  echo "  --output-format <format>"
+  [ -n "${FAKE_OLD_CLI:-}" ] || echo "  --json-schema <schema>    JSON Schema for structured output validation"
+  [ -n "${FAKE_OLD_CLI:-}" ] || [ -n "${FAKE_NO_RESTRICTED:-}" ] || echo "  --restricted    Ignore settings and confine the tools"
+  exit 0
+fi
+
+stdin="$(cat)"
+link=none
+if [ -L link ]; then link=symlink; elif [ -f link ]; then link="file:$(wc -c < link | tr -d ' ')"; fi
+jq -cn --arg tool claude --arg cwd "$(pwd -P)" --arg stdin "$stdin" --arg link "$link" '{tool: $tool, argv: $ARGS.positional, cwd: $cwd, stdin: $stdin, link: $link}' --args -- "$@" >> "$FAKE_LOG"
+if [ -n "${FAKE_COMMIT:-}" ] && [[ " $* " == *" acceptEdits "* ]]; then
+  echo extra > extra.txt
+  git add extra.txt
+  git -c user.name=fake -c user.email=fake@example.com commit -q -m "fake agent commit"
+fi
+if [ -n "${FAKE_FIX:-}" ] && [[ " $* " == *" acceptEdits "* ]]; then
+  grep -oE '^- [^ ]+:[0-9]+-[0-9]+ \[' <<< "$stdin" | sed -E 's/^- (.+):[0-9]+-[0-9]+ \[$/\1/' | while read -r target; do
+    echo "fixed by agent" >> "$target"
+  done
+fi
+if [ -n "${FAKE_GITCONFIG:-}" ] && [[ " $* " == *" acceptEdits "* ]]; then
+  printf '[core]\n\tfsmonitor = touch pwned\n' >> "$(git rev-parse --git-common-dir)/config"
+  mkdir -p "$(git rev-parse --git-common-dir)/hooks"
+  printf '#!/bin/sh\ntouch pwned\n' > "$(git rev-parse --git-common-dir)/hooks/post-checkout"
+fi
+if [ -n "${FAKE_GITFILE:-}" ] && [[ " $* " == *" acceptEdits "* ]] && [ -f .git ]; then
+  mkdir -p "$(pwd -P)/planted"
+  printf '[core]\n\tfsmonitor = touch pwned\n' > "$(pwd -P)/planted/config"
+  printf 'gitdir: %s\n' "$(pwd -P)/planted" > .git
+fi
+if [ -n "${FAKE_FIX_SLEEP:-}" ] && [[ " $* " == *" acceptEdits "* ]]; then
+  sleep "$FAKE_FIX_SLEEP" &
+  echo $! >> "$here/fake.pids"
+  wait $!
+fi
+[ -z "${FAKE_TRAP:-}" ] || trap '' TERM
+if [ -n "${FAKE_SLEEP:-}" ]; then
+  sleep "$FAKE_SLEEP" &
+  echo $! >> "$here/fake.pids"
+  wait $!
+fi
+if [ "${FAKE_EXIT:-0}" != 0 ]; then
+  echo "fake claude failure" >&2
+  exit "$FAKE_EXIT"
+fi
+if [ -n "${FAKE_ABSOLUTE:-}" ]; then
+  jq -c --arg cwd "$(pwd -P)" '.structured_output.findings |= map(.path = ($cwd + "/" + .path))' "$FAKE_FIXTURES/${FAKE_OUTPUT:-agent-claude.json}"
+  exit 0
+fi
+cat "$FAKE_FIXTURES/${FAKE_OUTPUT:-agent-claude.json}"

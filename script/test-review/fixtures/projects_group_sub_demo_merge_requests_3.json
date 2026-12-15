@@ -1,0 +1,15 @@
+{
+  "iid": 3,
+  "title": "Add the thing",
+  "web_url": "https://gitlab.com/group/sub/demo/-/merge_requests/3",
+  "author": {"username": "ann"},
+  "state": "opened",
+  "source_branch": "feature",
+  "target_branch": "main",
+  "sha": "cccccccccccccccccccccccccccccccccccccccc",
+  "diff_refs": {
+    "base_sha": "1111111111111111111111111111111111111111",
+    "start_sha": "2222222222222222222222222222222222222222",
+    "head_sha": "cccccccccccccccccccccccccccccccccccccccc"
+  }
+}

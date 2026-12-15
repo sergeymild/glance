@@ -18,6 +18,7 @@ final class RepoModel {
   let changes = ChangesModel()
   let git = GitModel()
   let modules = ModuleModel()
+  let review = ReviewModel()
   private(set) var tab = RepoTab.changes
   var pickerShown = false {
     didSet {
@@ -83,11 +84,19 @@ final class RepoModel {
       changes.requestLeave(GitModel.name(op), then: proceed)
     }
     EditSteps.model = self
+    git.onFetched = { [weak self] in
+      self?.review.fetched()
+    }
     git.onOpenWorktree = { [weak self] path in
       self?.open(path: path, started: .now)
     }
     modules.onOpen = { [weak self] path in
       self?.open(path: path, started: .now)
+    }
+    review.agent.onFixApplied = { [weak self] in
+      self?.changes.refresh()
+      self?.git.refresh()
+      self?.refreshHead()
     }
     changes.onFilesChanged = { [weak self] in
       self?.git.refresh()
@@ -320,6 +329,7 @@ final class RepoModel {
     changes.attach(opened.repo, filter: changesFilters[path] ?? [], started: begin, prefetched: opened.changes)
     git.attach(opened.repo, keep: keep)
     modules.attach(path)
+    review.attach(opened.repo, path: path, current: opened.head.branch)
     branch = opened.head.branch ?? String(opened.head.sha.prefix(9))
     headSha = opened.head.sha
     append(opened.page)
@@ -329,6 +339,9 @@ final class RepoModel {
     repositories.add(path)
     if tab == .history {
       selectCommit(commit ?? opened.page.first?.id, file: file, prefetched: opened.history)
+    } else if tab == .review {
+      launchCommit = (commit, file)
+      review.open()
     } else {
       launchCommit = (commit, file)
     }
@@ -345,10 +358,13 @@ final class RepoModel {
     guard next != tab else { return }
     tab = next
     filterShown = false
+    review.filterShown = false
     if let path {
       tabs[path] = next
     }
-    if next == .changes {
+    if next == .review {
+      review.open()
+    } else if next == .changes {
       changes.opened()
       changes.refreshOnFocus()
     } else if selectedCommitId == nil, let launch = launchCommit {
@@ -461,6 +477,7 @@ final class RepoModel {
 
   private func reset() {
     changes.attach(nil)
+    review.attach(nil, path: nil, current: nil)
     git.attach(nil, keep: true)
     pageTask?.cancel()
     detailTask?.cancel()

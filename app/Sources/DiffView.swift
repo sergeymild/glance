@@ -70,6 +70,7 @@ final class DiffPaneController: NSViewController {
     dirty: Bool = false,
     saving: Bool = false,
     editing: EditSession? = nil,
+    annotations: DiffAnnotations = .empty,
     onShown: @escaping @MainActor () -> Void
   ) {
     _ = self.view
@@ -100,6 +101,7 @@ final class DiffPaneController: NSViewController {
     header.fullFile.isHidden = !showTable
     if showTable, let diff {
       table.show(diff, onShown: onShown)
+      table.setAnnotations(annotations)
       if let reveal, reveal.after != diff.id {
         self.reveal = nil
         table.reveal(line: reveal.line)
@@ -145,6 +147,44 @@ final class DiffPaneController: NSViewController {
     self.editor = editor
     view.layoutSubtreeIfNeeded()
     return editor
+  }
+
+  func gutterDrag(from first: Int, to last: Int) -> Bool {
+    guard
+      EditMetrics.enabled,
+      let from = table.row(forLine: first),
+      let to = table.row(forLine: last),
+      let window = view.window
+    else { return false }
+    let list = table.table
+    list.scrollRowToVisible(from)
+    list.layoutSubtreeIfNeeded()
+    let point = { (row: Int) in
+      let rect = list.rect(ofRow: row)
+      return list.convert(NSPoint(x: 10, y: rect.midY), to: nil)
+    }
+    let event = { (type: NSEvent.EventType, row: Int) in
+      NSEvent.mouseEvent(
+        with: type,
+        location: point(row),
+        modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime,
+        windowNumber: window.windowNumber,
+        context: nil,
+        eventNumber: 0,
+        clickCount: 1,
+        pressure: type == .leftMouseUp ? 0 : 1
+      )
+    }
+    guard
+      let down = event(.leftMouseDown, from),
+      let drag = event(.leftMouseDragged, to),
+      let up = event(.leftMouseUp, to)
+    else { return false }
+    NSApp.postEvent(down, atStart: false)
+    NSApp.postEvent(drag, atStart: false)
+    NSApp.postEvent(up, atStart: false)
+    return true
   }
 
   func doubleClick(line: Int) -> Bool {
@@ -238,6 +278,11 @@ enum DiffMetrics {
     case .hunk(_, .both, _): bothHeight
     case .hunk: hunkHeight
     case .line: lineHeight
+    case .editor: ReviewMetrics.editorHeight
+    case .thread(let draft): ReviewMetrics.threadHeight(draft)
+    case .remote(let item): ReviewMetrics.remoteHeight(item)
+    case .reply: ReviewMetrics.replyHeight
+    case .finding(let item): ReviewMetrics.findingHeight(item)
     }
   }
 
@@ -272,6 +317,10 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
   let table = NSTableView()
   var document: DiffDocument?
   var onDoubleClick: ((Int) -> Void)?
+  var review: ReviewActions?
+  private(set) var annotations = DiffAnnotations.empty
+  private var drag: (anchor: Int, current: Int)?
+  private var annotatedWidth: CGFloat = 0
   private var base: DiffDocument?
   var cache: [Int: DiffText] = [:]
   var task: Task<Void, Never>?
@@ -300,6 +349,8 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     table.doubleAction = #selector(doubleClicked)
     documentView = table
     NotificationCenter.default.addObserver(self, selector: #selector(fullFileChanged), name: DiffOptions.changed, object: nil)
+    postsFrameChangedNotifications = true
+    NotificationCenter.default.addObserver(self, selector: #selector(widthChanged), name: NSView.frameDidChangeNotification, object: self)
     hasVerticalScroller = true
     hasHorizontalScroller = true
     autohidesScrollers = true
@@ -318,6 +369,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     task = nil
     base = next
     document = next
+    annotations = .empty
     cache.removeAll()
     resize()
     table.reloadData()
@@ -582,6 +634,16 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
       true
     case (.line(let x), .line(let y)):
       x.kind == y.kind && x.oldNo == y.oldNo && x.newNo == y.newNo
+    case (.editor(let x), .editor(let y)):
+      x == y
+    case (.thread(let x), .thread(let y)):
+      x == y
+    case (.remote(let x), .remote(let y)):
+      x == y
+    case (.reply(let x), .reply(let y)):
+      x == y
+    case (.finding(let x), .finding(let y)):
+      x == y
     default:
       false
     }
@@ -592,24 +654,178 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     return x != y || e != f
   }
 
+  private func cardWidth(_ document: DiffDocument) -> CGFloat {
+    ReviewMetrics.width(visible: contentSize.width, inset: DiffMetrics.gutterWidth(document.digits) + 8)
+  }
+
+  @objc private func widthChanged() {
+    guard let document, !annotations.isEmpty else { return }
+    let width = contentSize.width
+    guard width != annotatedWidth else { return }
+    annotatedWidth = width
+    let rows = IndexSet((0..<document.rows.count).filter { index in
+      switch document.rows[index] {
+      case .editor, .thread, .remote, .reply, .finding: true
+      default: false
+      }
+    })
+    guard !rows.isEmpty else { return }
+    table.noteHeightOfRows(withIndexesChanged: rows)
+    table.reloadData(forRowIndexes: rows, columnIndexes: IndexSet(integer: 0))
+  }
+
+  var dragging: Bool {
+    drag != nil
+  }
+
+  private var selectedRows: ClosedRange<Int>? {
+    drag.map { min($0.anchor, $0.current)...max($0.anchor, $0.current) }
+  }
+
+  func setAnnotations(_ next: DiffAnnotations) {
+    guard next != annotations, let current = document else { return }
+    annotations = next
+    annotatedWidth = contentSize.width
+    base?.annotate(next)
+    var updated = current
+    updated.annotate(next)
+    let visible = table.rows(in: table.visibleRect)
+    apply(updated, anchor: min(max(0, visible.location), max(0, current.rows.count - 1)))
+    let lines = IndexSet((0..<updated.rows.count).filter { index in
+      if case .line = updated.rows[index] {
+        return true
+      }
+      return false
+    })
+    table.reloadData(forRowIndexes: lines, columnIndexes: IndexSet(integer: 0))
+  }
+
+  private func side(of row: Int) -> (side: ReviewSide, number: Int)? {
+    guard let document, document.rows.indices.contains(row), case .line(let line) = document.rows[row] else { return nil }
+    if line.kind == .removed {
+      return line.oldNo.map { (.old, Int($0)) }
+    }
+    return line.newNo.map { (.new, Int($0)) }
+  }
+
+  private func rowAt(_ event: NSEvent) -> Int {
+    let point = table.convert(event.locationInWindow, from: nil)
+    let row = table.row(at: point)
+    if row >= 0 {
+      return row
+    }
+    return point.y < 0 ? 0 : max(0, table.numberOfRows - 1)
+  }
+
+  func gutterDown(_ event: NSEvent) -> Bool {
+    guard review?.writable() == true else { return false }
+    let row = rowAt(event)
+    guard side(of: row) != nil else { return false }
+    if event.modifierFlags.contains(.shift), let composer = annotations.composer {
+      let target = composer.target
+      if let document, document.rows.indices.contains(row), case .line(let line) = document.rows[row],
+        let number = DiffDocument.number(line, target.side) {
+        commit(side: target.side, start: min(target.start, number), end: max(target.end, number))
+        return true
+      }
+    }
+    drag = (row, row)
+    refreshSelection()
+    return true
+  }
+
+  func gutterDragged(_ event: NSEvent) {
+    guard var current = drag else { return }
+    current.current = rowAt(event)
+    drag = current
+    refreshSelection()
+  }
+
+  func gutterUp(_ event: NSEvent) {
+    guard let current = drag, let document, let origin = side(of: current.anchor) else { return }
+    drag = nil
+    refreshSelection()
+    var numbers: [Int] = []
+    for index in min(current.anchor, current.current)...max(current.anchor, current.current) {
+      if case .line(let line) = document.rows[index], let number = DiffDocument.number(line, origin.side) {
+        numbers.append(number)
+      }
+    }
+    commit(side: origin.side, start: numbers.min() ?? origin.number, end: numbers.max() ?? origin.number)
+  }
+
+  private func commit(side: ReviewSide, start: Int, end: Int) {
+    guard let document, let review else { return }
+    if let target = document.target(side: side, start: start, end: end) {
+      review.compose(target)
+    } else {
+      review.refuse(document.path, side, start, end)
+    }
+  }
+
+  private func refreshSelection() {
+    let range = selectedRows
+    table.enumerateAvailableRowViews { rowView, row in
+      (rowView.view(atColumn: 0) as? DiffLineView)?.selected = range?.contains(row) ?? false
+    }
+  }
+
   func numberOfRows(in tableView: NSTableView) -> Int {
     document?.rows.count ?? 0
   }
 
   func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
     guard let document else { return DiffMetrics.lineHeight }
-    return DiffMetrics.height(document.rows[row])
+    switch document.rows[row] {
+    case .thread(let draft):
+      return ReviewMetrics.threadHeight(draft, width: cardWidth(document))
+    case .remote(let item):
+      return ReviewMetrics.remoteHeight(item, width: cardWidth(document))
+    case .finding(let item):
+      return ReviewMetrics.findingHeight(item, width: cardWidth(document))
+    default:
+      return DiffMetrics.height(document.rows[row])
+    }
   }
 
   func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
     guard let document else { return nil }
-    let id = NSUserInterfaceItemIdentifier("diffLine")
-    let view = tableView.makeView(withIdentifier: id, owner: nil) as? DiffLineView ?? DiffLineView(id)
+    let inset = DiffMetrics.gutterWidth(document.digits) + 8
+    let width = cardWidth(document)
+    switch document.rows[row] {
+    case .editor(let composer):
+      guard let review else { return nil }
+      return ReviewEditorView(composer: composer, inset: inset, width: width, actions: review)
+    case .thread(let draft):
+      guard let review else { return nil }
+      return ReviewThreadView(draft: draft, inset: inset, width: width, actions: review)
+    case .remote(let item):
+      guard let review else { return nil }
+      return ReviewRemoteThreadView(item: item, inset: inset, width: width, actions: review)
+    case .reply(let reply):
+      guard let review else { return nil }
+      return ReviewReplyView(item: reply, inset: inset, width: width, actions: review)
+    case .finding(let item):
+      guard let review else { return nil }
+      return ReviewFindingView(item: item, inset: inset, width: width, actions: review)
+    default:
+      break
+    }
+    let id = NSUserInterfaceItemIdentifier(review == nil ? "diffLine" : "reviewLine")
+    let view = tableView.makeView(withIdentifier: id, owner: nil) as? DiffLineView
+      ?? (review == nil ? DiffLineView(id) : ReviewLineView(id))
     view.digits = document.digits
     view.row = document.rows[row]
     view.text = text(row, document.rows[row])
     view.last = row == document.rows.count - 1
     view.onPress = { [weak self] in self?.press($0) }
+    (view as? ReviewLineView)?.owner = self
+    if case .line(let line) = document.rows[row] {
+      view.marked = document.isMarked(line)
+    } else {
+      view.marked = false
+    }
+    view.selected = selectedRows?.contains(row) ?? false
     view.needsDisplay = true
     return view
   }
@@ -641,6 +857,10 @@ struct DiffText {
     case .hunk(let header, _, _):
       string = Self.make(header, color: Palette.hunkText)
       tabs = header.contains("\t")
+      width = 0
+    case .editor, .thread, .remote, .reply, .finding:
+      string = NSAttributedString()
+      tabs = false
       width = 0
     case .line(let line):
       let color = line.kind == .removed ? Palette.removedText : Palette.diffText
@@ -680,7 +900,7 @@ struct DiffText {
   }
 }
 
-private final class DiffLineView: NSView {
+private class DiffLineView: NSView {
   var row: DiffDocument.Row? {
     didSet {
       layoutButtons()
@@ -691,6 +911,21 @@ private final class DiffLineView: NSView {
   var text: DiffText?
   var last = false
   var onPress: ((ExpandButton) -> Void)?
+  var marked = false
+  var selected = false {
+    didSet {
+      if selected != oldValue {
+        needsDisplay = true
+      }
+    }
+  }
+  fileprivate var hovering = false {
+    didSet {
+      if hovering != oldValue {
+        needsDisplay = true
+      }
+    }
+  }
   private var buttons: [ExpandButton] = []
 
   init(_ id: NSUserInterfaceItemIdentifier) {
@@ -718,6 +953,21 @@ private final class DiffLineView: NSView {
   override func setFrameSize(_ newSize: NSSize) {
     super.setFrameSize(newSize)
     layoutButtons()
+  }
+
+  private func drawPlus() {
+    let size: CGFloat = 16
+    let rect = NSRect(x: 4, y: floor((bounds.height - size) / 2), width: size, height: size)
+    Theme.accent.setFill()
+    NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4).fill()
+    NSColor.white.setStroke()
+    let plus = NSBezierPath()
+    plus.lineWidth = 1.5
+    plus.move(to: NSPoint(x: rect.midX - 4, y: rect.midY))
+    plus.line(to: NSPoint(x: rect.midX + 4, y: rect.midY))
+    plus.move(to: NSPoint(x: rect.midX, y: rect.midY - 4))
+    plus.line(to: NSPoint(x: rect.midX, y: rect.midY + 4))
+    plus.stroke()
   }
 
   private func layoutButtons() {
@@ -791,6 +1041,9 @@ private final class DiffLineView: NSView {
       }
       drawText(x: textX + 4, y: y, dirtyRect: dirtyRect)
 
+    case .editor, .thread, .remote, .reply, .finding:
+      break
+
     case .line(let line):
       let (lineColor, gutterColor, numberColor, sign): (NSColor, NSColor, NSColor, String) = switch line.kind {
       case .added: (Theme.addedLine, Theme.addedGutter, Theme.statusAdded, "+")
@@ -817,6 +1070,17 @@ private final class DiffLineView: NSView {
       drawText(x: textX, y: y, dirtyRect: dirtyRect)
       if line.noNewline {
         drawNoNewline(x: textX + (text?.width ?? 0), y: y)
+      }
+      if selected {
+        Theme.expandHover.setFill()
+        bounds.fill()
+      }
+      if marked {
+        Theme.accent.setFill()
+        NSRect(x: 0, y: 0, width: 3, height: h).fill()
+      }
+      if hovering {
+        drawPlus()
       }
     }
   }
@@ -863,6 +1127,77 @@ private final class DiffLineView: NSView {
     }
     s.draw(with: NSRect(x: x, y: y, width: bounds.width - x, height: DiffMetrics.fontHeight), options: [.usesLineFragmentOrigin])
   }
+}
+
+private final class ReviewLineView: DiffLineView {
+  weak var owner: DiffTableView?
+  private var tracking: NSTrackingArea?
+
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    if let tracking {
+      removeTrackingArea(tracking)
+      self.tracking = nil
+    }
+    let area = NSTrackingArea(
+      rect: .zero,
+      options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
+      owner: self
+    )
+    addTrackingArea(area)
+    tracking = area
+  }
+
+  private func inGutter(_ point: NSPoint) -> Bool {
+    point.x < DiffMetrics.gutterWidth(digits)
+  }
+
+  private var isLine: Bool {
+    if case .some(.line) = row {
+      return true
+    }
+    return false
+  }
+
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+    true
+  }
+
+  override func mouseMoved(with event: NSEvent) {
+    hovering = isLine && inGutter(convert(event.locationInWindow, from: nil)) && owner?.review?.writable() == true
+  }
+
+  override func mouseEntered(with event: NSEvent) {
+    mouseMoved(with: event)
+  }
+
+  override func mouseExited(with event: NSEvent) {
+    hovering = false
+  }
+
+  override func mouseDown(with event: NSEvent) {
+    guard let owner, isLine, inGutter(convert(event.locationInWindow, from: nil)), owner.gutterDown(event) else {
+      super.mouseDown(with: event)
+      return
+    }
+  }
+
+  override func mouseDragged(with event: NSEvent) {
+    guard let owner, owner.dragging else {
+      super.mouseDragged(with: event)
+      return
+    }
+    owner.gutterDragged(event)
+  }
+
+  override func mouseUp(with event: NSEvent) {
+    guard let owner, owner.dragging else {
+      super.mouseUp(with: event)
+      return
+    }
+    owner.gutterUp(event)
+  }
+
 }
 
 final class ExpandButton: NSView {

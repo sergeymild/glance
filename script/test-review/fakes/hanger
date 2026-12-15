@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+here="$(cd "$(dirname "$0")" && pwd)"
+trap '' TERM
+sleep 300 &
+echo $! > "$here/child.pid"
+echo $$ > "$here/leader.pid"
+while :; do sleep 1; done

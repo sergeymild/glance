@@ -6,6 +6,7 @@ final class CommitListCoordinator: NSObject, NSTableViewDataSource, NSTableViewD
   private var commits: [CommitSummary] = []
   private var authors: [String: [Person]] = [:]
   private var pageFailed = false
+  private var reviewed: Set<String> = []
   private var onSelect: @MainActor (String) -> Void = { _ in }
   private var onNearEnd: @MainActor () -> Void = {}
   private var onRetry: @MainActor () -> Void = {}
@@ -42,6 +43,7 @@ final class CommitListCoordinator: NSObject, NSTableViewDataSource, NSTableViewD
   func update(
     commits: [CommitSummary],
     authors: [String: [Person]],
+    reviewed: Set<String>,
     selectedId: String?,
     pageFailed: Bool,
     onSelect: @escaping @MainActor (String) -> Void,
@@ -71,6 +73,13 @@ final class CommitListCoordinator: NSObject, NSTableViewDataSource, NSTableViewD
           table.insertRows(at: IndexSet(integer: commits.count), withAnimation: [])
         } else {
           table.removeRows(at: IndexSet(integer: commits.count), withAnimation: [])
+        }
+      }
+      if self.reviewed != reviewed {
+        self.reviewed = reviewed
+        let visible = table.rows(in: table.visibleRect)
+        if visible.length > 0 {
+          table.reloadData(forRowIndexes: IndexSet(integersIn: visible.location..<NSMaxRange(visible)), columnIndexes: [0])
         }
       }
       if self.authors != authors {
@@ -126,7 +135,11 @@ final class CommitListCoordinator: NSObject, NSTableViewDataSource, NSTableViewD
     let id = NSUserInterfaceItemIdentifier("commitRow")
     let cell = tableView.makeView(withIdentifier: id, owner: nil) as? CommitCell ?? CommitCell(id)
     let commit = commits[row]
-    cell.configure(commit, people: authors[commit.id] ?? [Person(name: commit.authorName, email: commit.authorEmail)])
+    cell.configure(
+      commit,
+      people: authors[commit.id] ?? [Person(name: commit.authorName, email: commit.authorEmail)],
+      reviewed: reviewed.contains(commit.id)
+    )
     return cell
   }
 
@@ -169,8 +182,46 @@ private final class RetryCell: NSView {
   }
 }
 
+private final class ReviewedBadge: NSView {
+  static let size = NSSize(width: 62, height: 16)
+
+  override init(frame: NSRect) {
+    super.init(frame: frame)
+    isHidden = true
+    setAccessibilityElement(true)
+    setAccessibilityRole(.staticText)
+    setAccessibilityIdentifier("history.reviewedBadge")
+    setAccessibilityLabel("Reviewed")
+  }
+
+  required init?(coder: NSCoder) {
+    fatalError()
+  }
+
+  override var isFlipped: Bool {
+    true
+  }
+
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    needsDisplay = true
+  }
+
+  override func draw(_ dirtyRect: NSRect) {
+    Theme.statusAdded.withAlphaComponent(0.16).setFill()
+    NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+    let text = NSAttributedString(
+      string: "Reviewed",
+      attributes: [.font: NSFont.systemFont(ofSize: 10.5, weight: .medium), .foregroundColor: Theme.statusAdded]
+    )
+    let size = text.size()
+    text.draw(at: NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2))
+  }
+}
+
 private final class CommitCell: NSView {
   private let avatar = NSImageView()
+  private let badge = ReviewedBadge()
   private var commitId = ""
   private var subject = ""
   private var byline = ""
@@ -196,6 +247,7 @@ private final class CommitCell: NSView {
     avatar.layer?.masksToBounds = true
     avatar.setAccessibilityElement(false)
     addSubview(avatar)
+    addSubview(badge)
   }
 
   required init?(coder: NSCoder) {
@@ -222,6 +274,12 @@ private final class CommitCell: NSView {
     super.layout()
     let inset = (superview as? ListRowView)?.inset ?? 10
     avatar.frame = NSRect(x: inset + 10, y: (bounds.height - 24) / 2, width: 24, height: 24)
+    badge.frame = NSRect(
+      x: bounds.width - inset - 10 - ReviewedBadge.size.width,
+      y: 10.5,
+      width: ReviewedBadge.size.width,
+      height: ReviewedBadge.size.height
+    )
     needsDisplay = true
   }
 
@@ -232,8 +290,10 @@ private final class CommitCell: NSView {
     loads.removeAll()
   }
 
-  func configure(_ commit: CommitSummary, people: [Person]) {
+  func configure(_ commit: CommitSummary, people: [Person], reviewed: Bool) {
     cancelLoads()
+    badge.isHidden = !reviewed
+    needsLayout = true
     commitId = commit.id
     let names = switch people.count {
     case 1: people[0].name
@@ -242,7 +302,7 @@ private final class CommitCell: NSView {
     }
     subject = commit.summary
     byline = "\(names) · \(RelativeTime.string(commit.timeUnix))"
-    setAccessibilityLabel("\(subject), \(byline)")
+    setAccessibilityLabel("\(subject), \(byline)" + (reviewed ? ", reviewed" : ""))
     let person = people[0]
     avatar.image = AvatarStore.shared.cached(person.email) ?? AvatarStore.shared.placeholder(person)
     requestImage(person, for: commit.id)
@@ -266,7 +326,8 @@ private final class CommitCell: NSView {
     let inset = (superview as? ListRowView)?.inset ?? 10
     let x = inset + 10 + 24 + 8
     let width = max(0, bounds.width - x - inset - 10)
-    Self.draw(subject, Self.subjectFont, Theme.text, NSRect(x: x, y: 10, width: width, height: 17))
+    let subjectWidth = badge.isHidden ? width : max(0, width - ReviewedBadge.size.width - 6)
+    Self.draw(subject, Self.subjectFont, Theme.text, NSRect(x: x, y: 10, width: subjectWidth, height: 17))
     Self.draw(byline, Self.bylineFont, Theme.muted, NSRect(x: x, y: 27, width: width, height: 15))
   }
 

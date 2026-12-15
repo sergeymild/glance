@@ -34,9 +34,10 @@ struct Walk {
 }
 
 #[derive(Default)]
-struct State {
+pub(crate) struct State {
     walk: Walk,
-    changes: Option<(ObjectId, Arc<Vec<Change>>)>,
+    pub(crate) changes: Option<(ObjectId, Arc<Vec<Change>>)>,
+    pub(crate) range: Option<((ObjectId, ObjectId), Arc<Vec<Change>>)>,
 }
 
 #[derive(uniffi::Object)]
@@ -97,10 +98,19 @@ pub fn commit_changes(
         ),
         None => None,
     };
+    tree_changes(repo, parent_tree.as_ref(), &tree, with_rewrites)
+}
+
+pub fn tree_changes(
+    repo: &gix::Repository,
+    parent_tree: Option<&gix::Tree<'_>>,
+    tree: &gix::Tree<'_>,
+    with_rewrites: bool,
+) -> Result<Vec<Change>, CoreError> {
     let mut options = gix::diff::Options::default();
     options.track_rewrites(with_rewrites.then(rewrites));
     let raw = repo
-        .diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), options)
+        .diff_tree_to_tree(parent_tree, Some(tree), options)
         .map_err(err)?;
     let mut changes = Vec::with_capacity(raw.len());
     for change in raw {
@@ -253,7 +263,7 @@ impl Repo {
         *self.lock() = State::default();
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+    pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 

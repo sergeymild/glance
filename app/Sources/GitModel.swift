@@ -38,6 +38,7 @@ final class GitModel {
 
   @ObservationIgnored var onChanged: (@MainActor () -> Void)?
   @ObservationIgnored var beforeRewrite: (@MainActor (GitOperation, @escaping @MainActor () -> Void) -> Void)?
+  @ObservationIgnored var onFetched: (@MainActor () -> Void)?
   @ObservationIgnored var onOpenWorktree: (@MainActor (String) -> Void)?
   @ObservationIgnored private var repo: Repo?
   @ObservationIgnored private var generation = 0
@@ -245,8 +246,11 @@ final class GitModel {
       switch op {
       case .checkout, .sync(.pull):
         onChanged?()
-      case .sync:
+      case .sync(let sync):
         refresh()
+        if sync == .fetch, (try? result.get()) != nil {
+          onFetched?()
+        }
       }
     }
   }

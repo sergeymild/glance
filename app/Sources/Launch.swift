@@ -28,12 +28,48 @@ enum EditStep: Equatable {
   case setFilter(String)
   case answer(String)
   case waitMs(Int)
+  case waitFile(String)
   case externalWrite(String)
   case externalDelete(String)
   case capture
   case toggleFullFile
   case openInEditor
   case openRepo(String)
+  case reviewSelect(String)
+  case reviewComment(String, String)
+  case reviewDeleteComment(Int)
+  case reviewSetText(Int, String)
+  case reviewGutter(String)
+  case reviewEditComment(Int)
+  case reviewType(String)
+  case reviewPress(String)
+  case reviewBranch(String)
+  case reviewAccount(String)
+  case reviewSubmit(String)
+  case reviewSummary(String)
+  case reviewMark
+  case reviewReply(Int, String)
+  case reviewResolve(Int)
+  case reviewUnresolve(Int)
+  case reviewReload
+  case reviewScrollPanel
+  case reviewAddAccountFolder(String)
+  case reviewRemoveAccountFolder(String)
+  case reviewFetched
+  case reviewRunAgent(String, Bool)
+  case reviewCancelAgent
+  case reviewDismissFinding(Int)
+  case reviewFindingToComment(Int)
+  case reviewFix(Int)
+  case reviewSelectFinding(Int)
+  case reviewApplyFixes
+  case resizeWindow(Int)
+  case reviewReturn
+  case reviewWaitFound
+  case reviewWaitReadOnly
+  case reviewSubmitSend
+  case reviewWaitFilter
+  case reviewWaitThreads
 
   var name: String {
     switch self {
@@ -64,20 +100,58 @@ enum EditStep: Equatable {
     case .setFilter: "set-filter"
     case .answer: "answer"
     case .waitMs: "wait-ms"
+    case .waitFile: "wait-file"
     case .externalWrite: "external-write"
     case .externalDelete: "external-delete"
     case .capture: "capture"
     case .toggleFullFile: "toggle-full-file"
     case .openInEditor: "open-in-editor"
     case .openRepo: "open-repo"
+    case .reviewSelect: "review-select"
+    case .reviewComment: "review-comment"
+    case .reviewDeleteComment: "review-delete-comment"
+    case .reviewSetText: "review-set-text"
+    case .reviewGutter: "review-gutter"
+    case .reviewEditComment: "review-edit-comment"
+    case .reviewType: "review-type"
+    case .reviewPress: "review-press"
+    case .reviewBranch: "review-set-branch"
+    case .reviewAccount: "review-account"
+    case .reviewSubmit: "review-submit"
+    case .reviewSummary: "review-summary"
+    case .reviewMark: "review-mark"
+    case .reviewReply: "review-reply"
+    case .reviewResolve: "review-resolve"
+    case .reviewUnresolve: "review-unresolve"
+    case .reviewReload: "review-reload"
+    case .reviewScrollPanel: "review-scroll-panel-bottom"
+    case .reviewAddAccountFolder: "review-add-account-folder"
+    case .reviewRemoveAccountFolder: "review-remove-account-folder"
+    case .reviewFetched: "review-fetched"
+    case .reviewRunAgent: "review-run-agent"
+    case .reviewCancelAgent: "review-cancel-agent"
+    case .reviewDismissFinding: "review-dismiss-finding"
+    case .reviewFindingToComment: "review-finding-to-comment"
+    case .reviewFix: "review-fix"
+    case .reviewSelectFinding: "review-select-finding"
+    case .reviewApplyFixes: "review-apply-fixes"
+    case .resizeWindow: "resize-window"
+    case .reviewReturn: "review-return"
+    case .reviewWaitFound: "review-wait-found"
+    case .reviewWaitReadOnly: "review-wait-read-only"
+    case .reviewSubmitSend: "review-submit-send"
+    case .reviewWaitFilter: "review-wait-filter"
+    case .reviewWaitThreads: "review-wait-threads"
     }
   }
 
   var detail: String {
     switch self {
-    case .editLine(let line), .doubleClickLine(let line), .waitMs(let line): "\(line)"
+    case .editLine(let line), .doubleClickLine(let line), .waitMs(let line), .reviewDeleteComment(let line), .reviewEditComment(let line), .reviewResolve(let line), .reviewUnresolve(let line), .reviewDismissFinding(let line), .reviewFindingToComment(let line), .reviewFix(let line), .reviewSelectFinding(let line), .resizeWindow(let line): "\(line)"
+    case .reviewReply(let index, let text), .reviewSetText(let index, let text): "\(index) \(text)"
+    case .reviewComment(let spec, let text): "\(spec) \(text)"
     case .type(let text): text
-    case .switchFile(let value), .find(let value), .select(let value), .selectLines(let value), .openRepo(let value), .checkout(let value), .switchTab(let value), .setFilter(let value), .answer(let value), .externalWrite(let value), .externalDelete(let value): value
+    case .switchFile(let value), .find(let value), .select(let value), .selectLines(let value), .openRepo(let value), .reviewSelect(let value), .reviewRunAgent(let value, _), .reviewGutter(let value), .reviewType(let value), .reviewPress(let value), .reviewBranch(let value), .reviewAccount(let value), .reviewAddAccountFolder(let value), .reviewRemoveAccountFolder(let value), .reviewSubmit(let value), .waitFile(let value), .reviewSummary(let value), .checkout(let value), .switchTab(let value), .setFilter(let value), .answer(let value), .externalWrite(let value), .externalDelete(let value): value
     default: ""
     }
   }
@@ -107,6 +181,12 @@ struct LaunchArgs {
   var theme: String?
   var themeSwitch: String?
   var tab: RepoTab?
+  var reviewBranch: String?
+  var reviewBase: String?
+  var reviewAgentLevel: ReviewLevel?
+  var reviewAgentMode: ReviewAgentMode?
+  var reviewThreadsIntervalMs = 180_000
+  var reviewAgentNoWait = false
   var expand = 0
   var collapse: String?
   var fullFile = false
@@ -148,6 +228,61 @@ struct LaunchArgs {
         result.switchRepo = value.map { ($0 as NSString).expandingTildeInPath }
       case "--tab":
         result.tab = value.flatMap(RepoTab.init(rawValue:))
+      case "--review-branch":
+        result.reviewBranch = value
+      case "--review-base":
+        result.reviewBase = value
+      case "--review-agent-level":
+        guard let level = value.flatMap(ReviewLevel.init(rawValue:)) else {
+          result.parseError = "--review-agent-level needs low, medium, high or max"
+          return result
+        }
+        result.reviewAgentLevel = level
+      case "--review-agent-mode":
+        guard let mode = value.flatMap(ReviewAgentMode.init(rawValue:)) else {
+          result.parseError = "--review-agent-mode needs fix or comments"
+          return result
+        }
+        result.reviewAgentMode = mode
+      case "--review-run-agent":
+        guard let value else {
+          result.parseError = "--review-run-agent needs claude or codex"
+          return result
+        }
+        result.steps.append(.reviewRunAgent(value, !args.contains("--review-cancel-agent") && !args.contains("--review-agent-nowait")))
+        i += 2
+        continue
+      case "--review-agent-nowait":
+        result.reviewAgentNoWait = true
+        i += 1
+        continue
+      case "--review-cancel-agent":
+        result.steps.append(.reviewCancelAgent)
+        i += 1
+        continue
+      case "--review-dismiss-finding", "--review-finding-to-comment", "--review-fix", "--review-select-finding":
+        guard let index = value.flatMap({ Int($0) }), index >= 0 else {
+          result.parseError = "\(args[i]) needs an index"
+          return result
+        }
+        switch args[i] {
+        case "--review-dismiss-finding": result.steps.append(.reviewDismissFinding(index))
+        case "--review-fix": result.steps.append(.reviewFix(index))
+        case "--review-select-finding": result.steps.append(.reviewSelectFinding(index))
+        default: result.steps.append(.reviewFindingToComment(index))
+        }
+        i += 2
+        continue
+      case "--review-apply-fixes":
+        result.steps.append(.reviewApplyFixes)
+        i += 1
+        continue
+      case "--review-threads-interval-ms":
+        guard let ms = value.flatMap({ Int($0) }), ms > 0 else {
+          result.parseError = "--review-threads-interval-ms needs a positive number"
+          return result
+        }
+        result.reviewThreadsIntervalMs = ms
       case "--collapse":
         result.collapse = value
       case "--snapshot":
@@ -193,23 +328,129 @@ struct LaunchArgs {
           return result
         }
         result.steps.append(args[i] == "--switch-file" ? .switchFile(value) : .openRepo(value))
+      case "--wait-file":
+        guard let value else {
+          result.parseError = "--wait-file needs a path"
+          return result
+        }
+        result.steps.append(.waitFile(value))
       case "--wait-ms":
         guard let ms = value.flatMap({ Int($0) }), ms >= 0 else {
           result.parseError = "--wait-ms needs a number"
           return result
         }
         result.steps.append(.waitMs(ms))
+      case "--review-return":
+        result.steps.append(.reviewReturn)
+        i += 1
+        continue
+      case "--review-wait-found":
+        result.steps.append(.reviewWaitFound)
+        i += 1
+        continue
+      case "--review-wait-read-only":
+        result.steps.append(.reviewWaitReadOnly)
+        i += 1
+        continue
+      case "--review-submit-send":
+        result.steps.append(.reviewSubmitSend)
+        i += 1
+        continue
+      case "--review-wait-filter":
+        result.steps.append(.reviewWaitFilter)
+        i += 1
+        continue
+      case "--review-wait-threads":
+        result.steps.append(.reviewWaitThreads)
+        i += 1
+        continue
+      case "--resize-window":
+        guard let delta = value.flatMap({ Int($0) }) else {
+          result.parseError = "--resize-window needs a width change in points"
+          return result
+        }
+        result.steps.append(.resizeWindow(delta))
       case "--external-write", "--external-delete":
         guard let value else {
           result.parseError = "\(args[i]) needs a path"
           return result
         }
         result.steps.append(args[i] == "--external-write" ? .externalWrite(value) : .externalDelete(value))
+      case "--review-comment":
+        guard let value, i + 2 < args.count else {
+          result.parseError = "--review-comment needs <path>:<line>[-<line>][:old] and a text"
+          return result
+        }
+        result.steps.append(.reviewComment(value, args[i + 2]))
+        i += 3
+        continue
+      case "--review-delete-comment", "--review-edit-comment":
+        guard let index = value.flatMap({ Int($0) }), index >= 0 else {
+          result.parseError = "\(args[i]) needs an index"
+          return result
+        }
+        result.steps.append(args[i] == "--review-edit-comment" ? .reviewEditComment(index) : .reviewDeleteComment(index))
+        i += 2
+        continue
+      case "--review-gutter", "--review-type", "--review-press", "--review-set-branch", "--review-account", "--review-submit", "--review-summary", "--review-add-account-folder", "--review-remove-account-folder":
+        guard let value else {
+          result.parseError = "\(args[i]) needs a value"
+          return result
+        }
+        switch args[i] {
+        case "--review-gutter": result.steps.append(.reviewGutter(value))
+        case "--review-type": result.steps.append(.reviewType(value))
+        case "--review-submit": result.steps.append(.reviewSubmit(value))
+        case "--review-summary": result.steps.append(.reviewSummary(value))
+        case "--review-account": result.steps.append(.reviewAccount(value))
+        case "--review-add-account-folder": result.steps.append(.reviewAddAccountFolder(value))
+        case "--review-remove-account-folder": result.steps.append(.reviewRemoveAccountFolder(value))
+        case "--review-set-branch": result.steps.append(.reviewBranch(value))
+        default: result.steps.append(.reviewPress(value))
+        }
+        i += 2
+        continue
+      case "--review-scroll-panel-bottom":
+        result.steps.append(.reviewScrollPanel)
+        i += 1
+        continue
+      case "--review-mark":
+        result.steps.append(.reviewMark)
+        i += 1
+        continue
+      case "--review-reload", "--review-fetched":
+        result.steps.append(args[i] == "--review-reload" ? .reviewReload : .reviewFetched)
+        i += 1
+        continue
+      case "--review-set-text":
+        guard let index = value.flatMap({ Int($0) }), index >= 0, i + 2 < args.count else {
+          result.parseError = "--review-set-text needs a draft index and a text"
+          return result
+        }
+        result.steps.append(.reviewSetText(index, args[i + 2]))
+        i += 3
+        continue
+      case "--review-reply":
+        guard let index = value.flatMap({ Int($0) }), index >= 0, i + 2 < args.count else {
+          result.parseError = "--review-reply needs a thread index and a text"
+          return result
+        }
+        result.steps.append(.reviewReply(index, args[i + 2]))
+        i += 3
+        continue
+      case "--review-resolve", "--review-unresolve":
+        guard let index = value.flatMap({ Int($0) }), index >= 0 else {
+          result.parseError = "\(args[i]) needs a thread index"
+          return result
+        }
+        result.steps.append(args[i] == "--review-resolve" ? .reviewResolve(index) : .reviewUnresolve(index))
+        i += 2
+        continue
       case "--capture":
         result.steps.append(.capture)
         i += 1
         continue
-      case "--switch-tab", "--set-filter", "--answer", "--find", "--select", "--select-lines":
+      case "--switch-tab", "--set-filter", "--answer", "--find", "--select", "--select-lines", "--review-select":
         guard let value else {
           result.parseError = "\(args[i]) needs a value"
           return result
@@ -220,6 +461,7 @@ struct LaunchArgs {
         case "--find": result.steps.append(.find(value))
         case "--select": result.steps.append(.select(value))
         case "--select-lines": result.steps.append(.selectLines(value))
+        case "--review-select": result.steps.append(.reviewSelect(value))
         default: result.steps.append(.answer(value))
         }
       case "--escape":

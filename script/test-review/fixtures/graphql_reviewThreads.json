@@ -1,0 +1,41 @@
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "reviewThreads": {
+          "nodes": [
+            {
+              "id": "PRRT_one",
+              "isResolved": false,
+              "isOutdated": false,
+              "path": "a.txt",
+              "line": 5,
+              "originalLine": 5,
+              "diffSide": "RIGHT",
+              "comments": {
+                "nodes": [
+                  {"id": "PRRC_1", "body": "Why five?", "createdAt": "2026-12-01T10:00:00Z", "author": {"login": "bob"}},
+                  {"id": "PRRC_2", "body": "Because.", "createdAt": "2026-12-01T11:00:00Z", "author": {"login": "ann"}}
+                ]
+              }
+            },
+            {
+              "id": "PRRT_two",
+              "isResolved": true,
+              "isOutdated": true,
+              "path": "c.txt",
+              "line": null,
+              "originalLine": 1,
+              "diffSide": "LEFT",
+              "comments": {
+                "nodes": [
+                  {"id": "PRRC_3", "body": "Gone now.", "createdAt": "2026-12-02T10:00:00Z", "author": {"login": "bob"}}
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+here="$(cd "$(dirname "$0")" && pwd)"
+source "$here/fake.env"
+echo $$ >> "$here/fake.pids"
+
+if [ "${1:-}" = --version ]; then
+  echo "codex-cli 0.46.0"
+  exit 0
+fi
+if [ "${1:-}" = exec ] && [ "${2:-}" = --help ]; then
+  echo "Usage: codex exec [OPTIONS] [PROMPT]"
+  echo "  -m, --model <MODEL>"
+  echo "  --sandbox <SANDBOX_MODE>"
+  [ -n "${FAKE_OLD_CLI:-}" ] || echo "  --output-schema <FILE>    Path to a JSON Schema file describing the model's final response"
+  exit 0
+fi
+
+stdin="$(cat)"
+jq -cn --arg tool codex --arg cwd "$(pwd -P)" --arg stdin "$stdin" '{tool: $tool, argv: $ARGS.positional, cwd: $cwd, stdin: $stdin}' --args -- "$@" >> "$FAKE_LOG"
+if [ -n "${FAKE_SLEEP:-}" ]; then
+  sleep "$FAKE_SLEEP" &
+  echo $! >> "$here/fake.pids"
+  wait $!
+fi
+out=""
+prev=""
+for arg in "$@"; do
+  [ "$prev" = --output-last-message ] && out="$arg"
+  prev="$arg"
+done
+[ -z "$out" ] || cp "$FAKE_FIXTURES/agent-codex.json" "$out"
+echo "done"

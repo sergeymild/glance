@@ -211,6 +211,7 @@ final class ContentController: NSViewController {
   private var headerLeading: NSLayoutConstraint?
   private var body: NSView?
   private var history: HistoryDetail?
+  private var review: ReviewDetail?
 
   var commitFilesCollapsed: Bool {
     history?.collapsed ?? HistoryDetail.initialCollapsed
@@ -289,6 +290,9 @@ final class ContentController: NSViewController {
     if LaunchArgs.current.tab == .history {
       showHistory()
     }
+    if LaunchArgs.current.tab == .review {
+      showReview()
+    }
     observe { [weak self] in self?.syncHistory() }
     observe { [weak self] in self?.syncTitle() }
     NotificationCenter.default.addObserver(
@@ -313,6 +317,26 @@ final class ContentController: NSViewController {
       showHistory()
     }
     history?.view.isHidden = !(model.tab == .history && model.detail != nil)
+    if model.tab == .review {
+      showReview()
+    }
+    review?.view.isHidden = model.tab != .review || model.repo == nil
+  }
+
+  private func showReview() {
+    guard review == nil, let body else { return }
+    let next = ReviewDetail(model: model)
+    addChild(next)
+    let host = next.view
+    host.isHidden = true
+    body.superview?.addSubview(host, positioned: .above, relativeTo: body)
+    NSLayoutConstraint.activate([
+      host.leadingAnchor.constraint(equalTo: body.leadingAnchor),
+      host.trailingAnchor.constraint(equalTo: body.trailingAnchor),
+      host.topAnchor.constraint(equalTo: body.topAnchor),
+      host.bottomAnchor.constraint(equalTo: body.bottomAnchor)
+    ])
+    review = next
   }
 
   private func showHistory() {

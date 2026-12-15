@@ -1,0 +1,46 @@
+{
+  "type": "result",
+  "subtype": "success",
+  "is_error": false,
+  "result": "",
+  "structured_output": {
+    "findings": [
+      {
+        "id": "s1",
+        "path": "a.txt",
+        "side": "new",
+        "startLine": 3,
+        "endLine": 3,
+        "severity": "critical",
+        "title": "Touches another file",
+        "scenario": "x",
+        "body": "x",
+        "patch": "--- a/b.txt\n+++ b/b.txt\n@@ -1,2 +1,2 @@\n-nwe\n+hacked\n second\n"
+      },
+      {
+        "id": "s2",
+        "path": "a.txt",
+        "side": "new",
+        "startLine": 3,
+        "endLine": 3,
+        "severity": "major",
+        "title": "Makes a symlink",
+        "scenario": "x",
+        "body": "x",
+        "patch": "diff --git a/a.txt b/a.txt\ndeleted file mode 100644\n--- a/a.txt\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-x\ndiff --git a/a.txt b/a.txt\nnew file mode 120000\n--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1,1 @@\n+/etc/hosts\n"
+      },
+      {
+        "id": "s3",
+        "path": "a.txt",
+        "side": "new",
+        "startLine": 4,
+        "endLine": 4,
+        "severity": "minor",
+        "title": "Escapes the repo",
+        "scenario": "x",
+        "body": "x",
+        "patch": "--- a/../evil.txt\n+++ b/../evil.txt\n@@ -0,0 +1,1 @@\n+evil\n"
+      }
+    ]
+  }
+}

@@ -2,6 +2,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+source "$root/script/proc.sh"
 app="$root/.build/xcode/Build/Products/Release/Glance.app"
 
 build=1
@@ -32,9 +33,7 @@ mkdir -p "$shots"
 cleanup() {
   kill "${front_pid:-}" 2>/dev/null && wait "$front_pid" 2>/dev/null || true
   chmod -R u+w "$tmp" 2>/dev/null || true
-  pkill -f -- "--support-dir $tmp" 2>/dev/null || true
-  sleep 0.3
-  pkill -9 -f -- "--support-dir $tmp" 2>/dev/null || true
+  stop_all_apps "$tmp"
   rm -rf "${tmp:?}"
 }
 trap cleanup EXIT
@@ -87,13 +86,20 @@ TS
 run() {
   local dir="$1"
   shift
-  : > "$log"
-  open -g -n "$app" --args --support-dir "$support" --repo "$dir" --tab changes --file "${file:-a.txt}" "$@"
+  launch --repo "$dir" --tab changes --file "${file:-a.txt}" "$@"
 }
 
 stop() {
-  pkill -f -- "--support-dir $support" 2>/dev/null || true
+  if [ "${launched:-0}" = 1 ]; then
+    wait_app_pid "$support" || fail=1
+  fi
+  launched=0
+  stop_app "$support"
   sleep 0.5
+}
+
+app_alive() {
+  owned "$(cat "$support/glance.pid" 2>/dev/null || true)" "--support-dir $support"
 }
 
 expect_log() {
@@ -759,21 +765,21 @@ stop
 fresh_repo
 run "$repo" --edit-line 5 --type '\ex' --quit-after
 ok=0
-expect_log "edit-saved sha=" 30 && sleep 1.5 && ! pgrep -f -- "--support-dir $support" > /dev/null && git -C "$repo" diff | grep -q '^+line fivex$' && ok=1
+expect_log "edit-saved sha=" 30 && sleep 1.5 && ! app_alive && git -C "$repo" diff | grep -q '^+line fivex$' && ok=1
 check "quit with edits saves the file first" "$ok"
 stop
 
 fresh_repo
 run "$repo" --edit-line 5 --type '\ex' --close-window
 ok=0
-expect_log "edit-saved sha=" 30 && sleep 1.5 && ! pgrep -f -- "--support-dir $support" > /dev/null && git -C "$repo" diff | grep -q '^+line fivex$' && ok=1
+expect_log "edit-saved sha=" 30 && sleep 1.5 && ! app_alive && git -C "$repo" diff | grep -q '^+line fivex$' && ok=1
 check "closing the window with edits saves the file first" "$ok"
 stop
 
 fresh_repo
 run "$repo" --edit-line 6 --type "Z" --external-write a.txt --quit-after --answer cancel --wait-ms 1500
 ok=0
-expect_log "edit-steps-done" 30 && grep -q "glance: edit-conflict-cancelled path=a.txt" "$log" && pgrep -f -- "--support-dir $support" > /dev/null \
+expect_log "edit-steps-done" 30 && grep -q "glance: edit-conflict-cancelled path=a.txt" "$log" && app_alive \
   && { cat "$tmp/a.ref"; echo external; } | cmp -s - "$repo/a.txt" && ok=1
 check "conflict on quit, Cancel keeps the app running" "$ok"
 stop

@@ -4,7 +4,7 @@ import AppKit
 enum MainMenu {
   static func build(target: AppDelegate) -> NSMenu {
     let main = NSMenu()
-    main.addItem(top(appMenu()))
+    main.addItem(top(appMenu(target)))
     main.addItem(top(fileMenu(target)))
     main.addItem(top(editMenu()))
     main.addItem(top(viewMenu(target)))
@@ -37,9 +37,11 @@ enum MainMenu {
     return item
   }
 
-  private static func appMenu() -> NSMenu {
+  private static func appMenu(_ target: AppDelegate) -> NSMenu {
     let menu = NSMenu(title: "Glance")
     menu.addItem(item("About Glance", #selector(NSApplication.orderFrontStandardAboutPanel(_:))))
+    menu.addItem(.separator())
+    menu.addItem(item("Settings…", #selector(AppDelegate.openSettings), ",", target: target))
     menu.addItem(.separator())
     let services = NSMenuItem(title: "Services", action: nil, keyEquivalent: "")
     let servicesMenu = NSMenu(title: "Services")
@@ -109,6 +111,7 @@ enum MainMenu {
     let menu = NSMenu(title: "View")
     menu.addItem(item("Changes", #selector(AppDelegate.showChanges), "1", target: target))
     menu.addItem(item("History", #selector(AppDelegate.showHistory), "2", target: target))
+    menu.addItem(item("Review", #selector(AppDelegate.showReview), "3", target: target))
     menu.addItem(item("Show Branches", #selector(AppDelegate.showBranches), "b", target: target))
     menu.addItem(.separator())
     menu.addItem(item("Hide Sidebar", #selector(AppDelegate.toggleSidebar), "s", [.command, .control], target: target))

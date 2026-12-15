@@ -1,0 +1,38 @@
+[
+  {
+    "id": "d1d1",
+    "individual_note": false,
+    "notes": [
+      {
+        "id": 11, "type": "DiffNote", "body": "Why five?", "created_at": "2026-12-01T10:00:00Z",
+        "author": {"username": "bob"}, "system": false, "resolvable": true, "resolved": false,
+        "position": {"new_path": "a.txt", "old_path": "a.txt", "new_line": 5, "old_line": null, "head_sha": "cccccccccccccccccccccccccccccccccccccccc"}
+      }
+    ]
+  },
+  {
+    "id": "d2d2",
+    "individual_note": false,
+    "notes": [
+      {
+        "id": 12, "type": "DiffNote", "body": "Old thing", "created_at": "2026-12-02T10:00:00Z",
+        "author": {"username": "bob"}, "system": false, "resolvable": true, "resolved": true,
+        "position": {"new_path": "c.txt", "old_path": "c.txt", "new_line": null, "old_line": 1, "head_sha": "dddddddddddddddddddddddddddddddddddddddd"}
+      }
+    ]
+  },
+  {
+    "id": "d3d3",
+    "individual_note": true,
+    "notes": [
+      {"id": 13, "type": null, "body": "Looks fine overall", "created_at": "2026-12-03T10:00:00Z", "author": {"username": "bob"}, "system": false, "resolvable": false, "resolved": false}
+    ]
+  },
+  {
+    "id": "d4d4",
+    "individual_note": true,
+    "notes": [
+      {"id": 14, "type": null, "body": "added 1 commit", "created_at": "2026-12-03T11:00:00Z", "author": {"username": "ann"}, "system": true, "resolvable": false, "resolved": false}
+    ]
+  }
+]

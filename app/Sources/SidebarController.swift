@@ -6,6 +6,7 @@ final class SidebarController: NSViewController, NSPopoverDelegate {
   private let tabs = TabSwitch()
   private let changesPane = NSView()
   private let historyPane = NSView()
+  private var reviewPane: ReviewPanel?
   private let countLabel = NSTextField(labelWithString: "")
   private let filterToggle = FilterToggle()
   private let list = FileListCoordinator(sidebar: true)
@@ -116,6 +117,23 @@ final class SidebarController: NSViewController, NSPopoverDelegate {
     tabs.update(selected: tab, count: model.changes.changes.count)
     changesPane.isHidden = tab != .changes
     historyPane.isHidden = tab != .history
+    if tab == .review {
+      installReview()
+    }
+    reviewPane?.isHidden = tab != .review
+  }
+
+  private func installReview() {
+    guard reviewPane == nil, isViewLoaded else { return }
+    let pane = ReviewPanel(model: model)
+    view.addSubview(pane)
+    NSLayoutConstraint.activate([
+      pane.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      pane.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: Metrics.cardInset),
+      pane.topAnchor.constraint(equalTo: tabs.bottomAnchor, constant: 6),
+      pane.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+    ])
+    reviewPane = pane
   }
 
   private func syncHeader() {
@@ -166,6 +184,7 @@ final class SidebarController: NSViewController, NSPopoverDelegate {
     commitList.update(
       commits: model.commits,
       authors: model.authors,
+      reviewed: model.review.reviewed,
       selectedId: model.selectedCommitId,
       pageFailed: model.pageFailed,
       onSelect: { [model] in model.selectCommit($0) },
@@ -211,6 +230,7 @@ final class SidebarController: NSViewController, NSPopoverDelegate {
 final class TabSwitch: NSView {
   private let changes = TabSegment(title: "Changes", id: "tabs.changes")
   private let history = TabSegment(title: "History", id: "tabs.history")
+  private let review = TabSegment(title: "Review", id: "tabs.review")
   var onSelect: @MainActor (RepoTab) -> Void = { _ in }
 
   init() {
@@ -218,8 +238,10 @@ final class TabSwitch: NSView {
     translatesAutoresizingMaskIntoConstraints = false
     addSubview(changes)
     addSubview(history)
+    addSubview(review)
     changes.onPress = { [weak self] in self?.onSelect(.changes) }
     history.onPress = { [weak self] in self?.onSelect(.history) }
+    review.onPress = { [weak self] in self?.onSelect(.review) }
   }
 
   required init?(coder: NSCoder) {
@@ -233,14 +255,16 @@ final class TabSwitch: NSView {
   func update(selected: RepoTab, count: Int) {
     changes.update(active: selected == .changes, count: count)
     history.update(active: selected == .history, count: 0)
+    review.update(active: selected == .review, count: 0)
   }
 
   override func layout() {
     super.layout()
     let inner = bounds.insetBy(dx: 2, dy: 2)
-    let width = (inner.width / 2).rounded(.down)
+    let width = (inner.width / 3).rounded(.down)
     changes.frame = NSRect(x: inner.minX, y: inner.minY, width: width, height: inner.height)
-    history.frame = NSRect(x: inner.minX + width, y: inner.minY, width: inner.width - width, height: inner.height)
+    history.frame = NSRect(x: inner.minX + width, y: inner.minY, width: width, height: inner.height)
+    review.frame = NSRect(x: inner.minX + width * 2, y: inner.minY, width: inner.width - width * 2, height: inner.height)
   }
 
   override func draw(_ dirtyRect: NSRect) {

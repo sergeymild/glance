@@ -198,3 +198,9 @@ pub struct NestedRepo {
     pub name: String,
     pub is_submodule: bool,
 }
+
+#[derive(uniffi::Record)]
+pub struct Divergence {
+    pub ahead: u32,
+    pub behind: u32,
+}

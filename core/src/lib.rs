@@ -7,18 +7,23 @@ mod error;
 mod lines;
 mod models;
 mod nested;
+mod range;
+mod remote;
 mod repo;
 mod stats;
 mod syntax;
 mod working;
+mod worktree;
 
 pub use desktop::import_desktop_repositories;
 pub use edit_buffer::{EditBuffer, LineChange, LineChangeKind};
 pub use error::CoreError;
 pub use models::*;
 pub use nested::{family_root, has_changes, nested_repositories};
+pub use remote::{branch_remote, parse_remote_url, BranchRemote, RemoteInfo};
 pub use repo::Repo;
 pub use syntax::CommentStyle;
+pub use worktree::{fetch_ref, review_worktree_add, review_worktree_remove, review_worktrees_clean};
 
 uniffi::setup_scaffolding!();
 

@@ -17,6 +17,11 @@ struct DiffDocument: Sendable {
   enum Row: Sendable {
     case hunk(String, Expansion, Int)
     case line(DiffLine)
+    case editor(ReviewComposer)
+    case thread(ReviewDraft)
+    case remote(RemoteThreadItem)
+    case reply(ReplyItem)
+    case finding(FindingItem)
   }
 
   struct Source: Sendable {
@@ -44,6 +49,7 @@ struct DiffDocument: Sendable {
   let id = UUID()
   let commitId: String
   let path: String
+  let oldPath: String?
   let isBinary: Bool
   let tooLarge: Bool
   let source: Source?
@@ -53,6 +59,8 @@ struct DiffDocument: Sendable {
   private(set) var columns = 0
   private(set) var digits = 3
   private let bottom: Bool
+  private(set) var annotations = DiffAnnotations.empty
+  private var marked: Set<Int> = []
   private(set) var isFull = false
   var editable = false
   var readOnlyNote: String?
@@ -60,6 +68,7 @@ struct DiffDocument: Sendable {
   init(_ diff: FileDiff, commitId: String, path: String, repo: Repo? = nil, rev: String? = nil) {
     self.commitId = commitId
     self.path = path
+    oldPath = diff.oldPath
     isBinary = diff.isBinary
     tooLarge = diff.tooLarge
     source = repo.map { Source(repo: $0, rev: rev, path: diff.path) }
@@ -71,6 +80,107 @@ struct DiffDocument: Sendable {
       bottom = false
     }
     layout()
+  }
+
+  mutating func annotate(_ next: DiffAnnotations) {
+    annotations = next
+    layout()
+  }
+
+  func isMarked(_ line: DiffLine) -> Bool {
+    guard !marked.isEmpty else { return false }
+    if let number = line.newNo, marked.contains(Self.key(.new, Int(number))) {
+      return true
+    }
+    if let number = line.oldNo, marked.contains(Self.key(.old, Int(number))) {
+      return true
+    }
+    return false
+  }
+
+  func target(side: ReviewSide, start: Int, end: Int) -> ReviewTarget? {
+    guard start <= end else { return nil }
+    for hunk in hunks {
+      let inside = hunk.lines.filter { line in
+        Self.number(line, side).map { (start...end).contains($0) } ?? false
+      }
+      guard
+        let first = inside.first(where: { Self.number($0, side) == start }),
+        let last = inside.first(where: { Self.number($0, side) == end })
+      else { continue }
+      let firstCode = Self.counters(hunk, first)
+      let lastCode = Self.counters(hunk, last)
+      let sided = hunk.lines.filter { Self.number($0, side) != nil }
+      let from = sided.firstIndex { Self.number($0, side) == start } ?? 0
+      let to = sided.firstIndex { Self.number($0, side) == end } ?? from
+      return ReviewTarget(
+        path: path,
+        oldPath: oldPath,
+        side: side,
+        start: start,
+        end: end,
+        startOld: first.oldNo.map { Int($0) },
+        startNew: first.newNo.map { Int($0) },
+        endOld: last.oldNo.map { Int($0) },
+        endNew: last.newNo.map { Int($0) },
+        startCodeOld: firstCode.0,
+        startCodeNew: firstCode.1,
+        endCodeOld: lastCode.0,
+        endCodeNew: lastCode.1,
+        context: inside.map(\.text),
+        before: sided[max(0, from - ReviewAnchor.neighbours)..<from].map(\.text),
+        after: sided[min(sided.count, to + 1)..<min(sided.count, to + 1 + ReviewAnchor.neighbours)].map(\.text)
+      )
+    }
+    return nil
+  }
+
+  private static func counters(_ hunk: Hunk, _ target: DiffLine) -> (Int?, Int?) {
+    var old = Int(hunk.oldStart)
+    var new = Int(hunk.newStart)
+    for line in hunk.lines {
+      if let number = line.oldNo {
+        old = Int(number)
+      }
+      if let number = line.newNo {
+        new = Int(number)
+      }
+      if line.oldNo == target.oldNo && line.newNo == target.newNo {
+        return (old, new)
+      }
+      if line.oldNo != nil {
+        old += 1
+      }
+      if line.newNo != nil {
+        new += 1
+      }
+    }
+    return (nil, nil)
+  }
+
+  static func number(_ line: DiffLine, _ side: ReviewSide) -> Int? {
+    (side == .old ? line.oldNo : line.newNo).map { Int($0) }
+  }
+
+  private static func spot(_ position: ThreadPosition, _ newNos: [Int], _ oldNos: [Int]) -> (side: ReviewSide, number: Int, exact: Bool)? {
+    let sides: [(ReviewSide, Int?, [Int])] = position.side == .new
+      ? [(.new, position.newLine, newNos), (.old, position.oldLine, oldNos)]
+      : [(.old, position.oldLine, oldNos), (.new, position.newLine, newNos)]
+    for (side, number, numbers) in sides {
+      if let number, numbers.contains(number) {
+        return (side, number, true)
+      }
+    }
+    for (side, number, numbers) in sides {
+      if let number, let nearest = numbers.min(by: { abs($0 - number) < abs($1 - number) }) {
+        return (side, nearest, false)
+      }
+    }
+    return nil
+  }
+
+  private static func key(_ side: ReviewSide, _ number: Int) -> Int {
+    number * 2 + (side == .old ? 1 : 0)
   }
 
   func request(_ index: Int, _ direction: Direction) -> Request? {
@@ -246,6 +356,57 @@ struct DiffDocument: Sendable {
     var columns = 0
     var maxNo: UInt32 = 0
     var previous: Hunk?
+    var after: [Int: [Row]] = [:]
+    var marked: Set<Int> = []
+    if !annotations.remote.isEmpty {
+      var newNos: [Int] = []
+      var oldNos: [Int] = []
+      for hunk in hunks {
+        for line in hunk.lines {
+          if let number = line.newNo {
+            newNos.append(Int(number))
+          }
+          if let number = line.oldNo {
+            oldNos.append(Int(number))
+          }
+        }
+      }
+      for item in annotations.remote {
+        guard let position = item.thread.position, let spot = Self.spot(position, newNos, oldNos) else { continue }
+        var shown = item
+        shown.outdated = item.outdated || !spot.exact
+        let key = Self.key(spot.side, spot.number)
+        after[key, default: []].append(.remote(shown))
+        if let reply = annotations.replies[item.thread.id] {
+          after[key, default: []].append(.reply(reply))
+        }
+        marked.insert(key)
+      }
+    }
+    for item in annotations.findings {
+      let finding = item.finding
+      after[Self.key(ReviewSide(rawValue: finding.side.rawValue) ?? .new, finding.endLine), default: []].append(.finding(item))
+    }
+    for draft in annotations.drafts {
+      var row = Row.thread(draft)
+      if let composer = annotations.composer, composer.editing == draft.id {
+        row = .editor(composer)
+      }
+      after[Self.key(draft.side, draft.end), default: []].append(row)
+      for number in draft.start...draft.end {
+        marked.insert(Self.key(draft.side, number))
+      }
+    }
+    if let composer = annotations.composer {
+      let target = composer.target
+      if composer.editing == nil {
+        after[Self.key(target.side, target.end), default: []].append(.editor(composer))
+      }
+      for number in target.start...target.end {
+        marked.insert(Self.key(target.side, number))
+      }
+    }
+    self.marked = marked
     for (index, hunk) in hunks.enumerated() {
       if !isFull {
         rows.append(.hunk(hunk.header, Self.expansion(hunk, previous), index))
@@ -254,6 +415,14 @@ struct DiffDocument: Sendable {
       maxNo = max(maxNo, hunk.oldStart + hunk.oldLines, hunk.newStart + hunk.newLines)
       for line in hunk.lines {
         rows.append(.line(line))
+        if !after.isEmpty {
+          if let number = line.newNo, let extra = after[Self.key(.new, Int(number))] {
+            rows.append(contentsOf: extra)
+          }
+          if let number = line.oldNo, let extra = after[Self.key(.old, Int(number))] {
+            rows.append(contentsOf: extra)
+          }
+        }
         columns = max(columns, Self.columns(of: line))
         maxNo = max(maxNo, line.oldNo ?? 0, line.newNo ?? 0)
       }

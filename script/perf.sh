@@ -5,6 +5,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 target="aarch64-apple-darwin"
 app="$root/.build/xcode/Build/Products/Release/Glance.app"
 changes_min=3900
+source "$root/script/proc.sh"
 
 build=1
 for arg in "$@"; do
@@ -24,12 +25,18 @@ mkdir -p "$support" "$fixtures"
 
 cleanup() {
   kill "${front_pid:-}" 2>/dev/null && wait "$front_pid" 2>/dev/null || true
-  pkill -f -- "--support-dir $support" 2>/dev/null || true
-  sleep 0.3
-  pkill -9 -f -- "--support-dir $support" 2>/dev/null || true
+  stop_all_apps "$tmp"
   rm -rf "${tmp:?}"
 }
 trap cleanup EXIT
+fail=0
+stop() {
+  if [ "${launched:-0}" = 1 ]; then
+    wait_app_pid "$support" || fail=1
+  fi
+  launched=0
+  stop_app "$support"
+}
 front_log="$tmp/front.log"
 watch_front() {
   while :; do
@@ -59,10 +66,8 @@ fi
 echo "== app =="
 work="$fixtures/work"
 big="$(git -C "$work" rev-list --max-count=1 --skip=2500 main)"
-before="$( { wc -c < "$log"; } 2>/dev/null || echo 0)"
-
 appended() {
-  tail -c +"$((before + 1))" "$log" 2>/dev/null || true
+  cat "$log" 2>/dev/null || true
 }
 
 metric() {
@@ -113,14 +118,13 @@ wait_for() {
   return 1
 }
 
-open -g -n "$app" --args --support-dir "$support" --repo "$work" --tab changes
+launch --repo "$work" --tab changes
 wait_for first-changes-ms 60 > /dev/null || true
 sleep 1
-pkill -f -- "--support-dir $support" 2>/dev/null || true
+stop
 sleep 1
 
-before="$( { wc -c < "$log"; } 2>/dev/null || echo 0)"
-open -g -n "$app" --args --support-dir "$support" --repo "$work" --tab changes
+launch --repo "$work" --tab changes
 
 changes_open="$(wait_for changes-open-ms 60)" || changes_open=""
 first_changes="$(wait_for first-changes-ms 5)" || first_changes=""
@@ -130,49 +134,51 @@ sleep 1.5
 echo "touched" >> "$work/d0/f0.txt"
 refresh="$(wait_for changes-refresh-ms 15)" || refresh=""
 
-pkill -f -- "--support-dir $support" 2>/dev/null || true
+stop
 sleep 1
 
-before="$( { wc -c < "$log"; } 2>/dev/null || echo 0)"
-open -g -n "$app" --args --support-dir "$support" --repo "$work" --tab history \
+launch --repo "$work" --tab history \
   --commit "$big" --file bulk/b7.txt
 first_commits="$(wait_for first-commits-ms 30)" || first_commits=""
 commit_open="$(wait_for commit-open-ms 15)" || commit_open=""
 diff_open="$(wait_for diff-open-ms 15)" || diff_open=""
 
-pkill -f -- "--support-dir $support" 2>/dev/null || true
+stop
+sleep 1
+
+launch --repo "$work" --tab review \
+  --review-branch main --review-base "$big"
+review_open="$(wait_for review-open-ms 30)" || review_open=""
+
+stop
 sleep 1
 
 editrepo="$fixtures/edit"
-before="$( { wc -c < "$log"; } 2>/dev/null || echo 0)"
-open -g -n "$app" --args --support-dir "$support" --repo "$editrepo" --tab changes \
+launch --repo "$editrepo" --tab changes \
   --file huge.ts --type-gap-ms 20 --edit-line 10000 --type "$(printf 'x%.0s' $(seq 1 "$keys"))" --quit-after
 edit_start="$(wait_for edit-start-ms 30)" || edit_start=""
 edit_key="$(p95 edit-keystroke-ms "$keys" 15)"
 edit_highlight="$(p95 edit-highlight-ms "$keys" 5)"
 edit_objects="$(wait_for edit-objects 10)" || edit_objects=""
 
-pkill -f -- "--support-dir $support" 2>/dev/null || true
+stop
 sleep 1
 
-before="$( { wc -c < "$log"; } 2>/dev/null || echo 0)"
-open -g -n "$app" --args --support-dir "$support" --repo "$editrepo" --tab changes \
+launch --repo "$editrepo" --tab changes \
   --file huge.ts --type-gap-ms 152 --edit-line 10000 --type "$(printf 'x%.0s' $(seq 1 "$bar_keys"))" --quit-after
 edit_bar_key="$(p95 edit-keystroke-ms "$bar_keys" 30)"
 bars="$(appended | grep -c "glance: change-bars")"
 bars_ms="$(appended | grep "glance: change-bars" | sed -E 's/.*ms=([0-9.]+).*/\1/' | sort -n | tail -1)"
 
-pkill -f -- "--support-dir $support" 2>/dev/null || true
+stop
 sleep 1
 
-before="$( { wc -c < "$log"; } 2>/dev/null || echo 0)"
-open -g -n "$app" --args --support-dir "$support" --repo "$editrepo" --tab changes \
+launch --repo "$editrepo" --tab changes \
   --file huge.ts --edit-line 10000 --type x --save --quit-after
 edit_save="$(wait_for edit-save-ms 30)" || edit_save=""
 
-pkill -f -- "--support-dir $support" 2>/dev/null || true
+stop
 
-fail=0
 printf '\n%-22s %10s %10s  %s\n' "app metric" "ms" "budget ms" "result"
 check() {
   local name="$1" value="$2" budget="$3"
@@ -195,6 +201,7 @@ check changes-refresh-ms "$refresh" 200
 check first-commits-ms "$first_commits" 700
 check commit-open-ms "$commit_open" 150
 check diff-open-ms "$diff_open" 100
+check review-open-ms "$review_open" 200
 check edit-start-ms "$edit_start" 50
 check edit-keystroke-p95-ms "$edit_key" 8
 check edit-highlight-p95-ms "$edit_highlight" 30

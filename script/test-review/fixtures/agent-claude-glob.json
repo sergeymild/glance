@@ -1,0 +1,1 @@
+{"type":"result","subtype":"success","is_error":false,"duration_ms":1200,"num_turns":3,"result":"","structured_output":{"findings":[{"id":"b1","path":"a[1].txt","side":"new","startLine":1,"endLine":1,"severity":"major","title":"Wrong word","scenario":"The text is shown as is.","body":"The word is wrong.","patch":"--- a/a[1].txt\n+++ b/a[1].txt\n@@ -1,1 +1,1 @@\n-old\n+new\n"}]}}

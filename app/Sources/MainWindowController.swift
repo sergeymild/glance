@@ -135,6 +135,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
   }
 
   func windowWillClose(_ notification: Notification) {
+    model.review.flush()
+    model.review.setShown(false)
     model.changes.stop()
   }
 

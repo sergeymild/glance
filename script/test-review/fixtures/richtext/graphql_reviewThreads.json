@@ -1,0 +1,35 @@
+{
+ "data": {
+  "repository": {
+   "pullRequest": {
+    "reviewThreads": {
+     "nodes": [
+      {
+       "id": "PRRT_md",
+       "isResolved": false,
+       "isOutdated": false,
+       "path": "a.txt",
+       "line": 3,
+       "originalLine": 3,
+       "diffSide": "RIGHT",
+       "comments": {
+        "nodes": [
+         {
+          "id": "PRRC_md",
+          "body": "## Naming\n\nPlease **rename** this:\n\n- first\n- second\n\nSee [the guide](https://example.com/guide) and `foo()`.\n![diagram](https://example.com/d.png)",
+          "bodyHTML": "<h2 dir=\"auto\">Naming</h2>\n<p dir=\"auto\">Please <strong>rename</strong> this:</p>\n<ul dir=\"auto\">\n<li>first</li>\n<li>second</li>\n</ul>\n<p dir=\"auto\">See <a href=\"https://example.com/guide\" rel=\"nofollow\">the guide</a> and <code class=\"notranslate\">foo()</code>.<br>\n<a target=\"_blank\" rel=\"noopener noreferrer\" href=\"https://example.com/d.png\"><img src=\"https://example.com/d.png\" alt=\"diagram\" style=\"max-width: 100%;\"></a></p>",
+          "createdAt": "2026-12-01T10:00:00Z",
+          "updatedAt": "2026-12-01T10:00:00Z",
+          "author": {
+           "login": "bob"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   }
+  }
+ }
+}

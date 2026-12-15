@@ -5,6 +5,7 @@ enum EditSteps {
   private static var started = false
   static weak var model: RepoModel?
   static weak var pane: DiffPaneController?
+  static weak var reviewPane: DiffPaneController?
 
   static var waiting: Bool {
     !started && !LaunchArgs.current.steps.isEmpty
@@ -59,12 +60,85 @@ enum EditSteps {
       return true
     case .setFilter(let names):
       guard let model else { return false }
-      model.setChangesFilter(Set(names.split(separator: ",").compactMap { StatusKind.named(String($0)) }))
+      let parts = names.split(separator: ",").map(String.init)
+      let status = Set(parts.compactMap(StatusKind.named))
+      if model.tab == .review {
+        model.review.setFilter(ReviewFilter(status: status, flags: Set(parts.compactMap(ReviewFlag.named))))
+      } else {
+        model.setChangesFilter(status)
+      }
       return true
     case .answer(let name):
       return await answer(name)
     case .waitMs(let ms):
       try? await Task.sleep(for: .milliseconds(ms))
+      return true
+    case .waitFile(let path):
+      let tries = 3000
+      let pollMs = 20
+      for _ in 0..<tries where !FileManager.default.fileExists(atPath: path) {
+        try? await Task.sleep(for: .milliseconds(pollMs))
+      }
+      return FileManager.default.fileExists(atPath: path)
+    case .resizeWindow(let delta):
+      guard let window = NSApp.windows.first(where: { $0 is MainWindow }) else { return false }
+      var frame = window.frame
+      frame.size.width = max(window.minSize.width, frame.width + CGFloat(delta))
+      window.setFrame(frame, display: true)
+      try? await Task.sleep(for: .milliseconds(300))
+      return true
+    case .reviewWaitFound:
+      guard let review = model?.review else { return false }
+      await review.waitLookup()
+      return review.remote.review != nil
+    case .reviewWaitReadOnly:
+      guard let review = model?.review else { return false }
+      for _ in 0..<3000 where !review.readOnly || review.submitShown {
+        try? await Task.sleep(for: .milliseconds(20))
+      }
+      guard review.readOnly, !review.submitShown else { return false }
+      await review.waitLookup()
+      for _ in 0..<3000 where !review.discussions.settled {
+        try? await Task.sleep(for: .milliseconds(20))
+      }
+      guard review.discussions.settled else { return false }
+      try? await Task.sleep(for: .milliseconds(300))
+      report("review-read-only")
+      return true
+    case .reviewWaitThreads:
+      guard let review = model?.review else { return false }
+      await review.waitLookup()
+      for _ in 0..<3000 where !review.discussions.settled {
+        try? await Task.sleep(for: .milliseconds(20))
+      }
+      return review.discussions.settled
+    case .reviewWaitFilter:
+      for _ in 0..<1500 where !NSApp.windows.contains(where: { $0.isVisible && $0.className.contains("Popover") }) {
+        try? await Task.sleep(for: .milliseconds(20))
+      }
+      try? await Task.sleep(for: .milliseconds(300))
+      return NSApp.windows.contains { $0.isVisible && $0.className.contains("Popover") }
+    case .reviewReturn:
+      guard
+        let window = NSApp.windows.lazy.compactMap(\.attachedSheet).first ?? NSApp.keyWindow,
+        let event = NSEvent.keyEvent(
+          with: .keyDown,
+          location: .zero,
+          modifierFlags: [],
+          timestamp: 0,
+          windowNumber: window.windowNumber,
+          context: nil,
+          characters: "\r",
+          charactersIgnoringModifiers: "\r",
+          isARepeat: false,
+          keyCode: 36
+        )
+      else { return false }
+      if let field = Self.view(in: window.contentView, id: "review.summary") {
+        window.makeFirstResponder(field)
+      }
+      window.sendEvent(event)
+      report("review-return window=\(window.title.isEmpty ? "sheet" : window.title)")
       return true
     case .externalWrite(let path):
       guard let url = workdirFile(path), let handle = try? FileHandle(forWritingTo: url) else { return false }
@@ -194,9 +268,204 @@ enum EditSteps {
       return true
     case .switchFile(let path):
       return switchFile(path)
+    case .reviewSelect(let path):
+      guard let review = model?.review else { return false }
+      review.select(path)
+      for _ in 0..<250 where review.diff?.path != path && review.diffError == nil {
+        try? await Task.sleep(for: .milliseconds(20))
+      }
+      return true
+    case .reviewComment(let spec, let text):
+      guard let review = model?.review else { return false }
+      await review.comment(spec: spec, text: text)
+      return true
+    case .reviewSetText(let index, let text):
+      guard let review = model?.review, review.drafts.indices.contains(index) else { return false }
+      review.setText(review.drafts[index].id, text)
+      return true
+    case .reviewDeleteComment(let index):
+      guard let review = model?.review else { return false }
+      review.delete(index: index)
+      return true
+    case .reviewEditComment(let index):
+      guard let review = model?.review, review.drafts.indices.contains(index) else { return false }
+      review.edit(review.drafts[index].id)
+      return true
+    case .reviewGutter(let spec):
+      let bounds = spec.split(separator: "-").compactMap { Int($0) }
+      guard let first = bounds.first, let pane = reviewPane, pane.gutterDrag(from: first, to: bounds.last ?? first) else { return false }
+      for _ in 0..<250 where model?.review.composer == nil {
+        try? await Task.sleep(for: .milliseconds(20))
+      }
+      try? await Task.sleep(for: .milliseconds(200))
+      return model?.review.composer != nil
+    case .reviewType(let text):
+      var found = await reviewView("review.thread.replyEditor.text", wait: 25)
+      if found == nil {
+        found = await reviewView("review.commentEditor.text")
+      }
+      guard let input = found as? NSTextView else { return false }
+      input.string = text
+      input.didChangeText()
+      return true
+    case .reviewPress(let id):
+      guard let button = await reviewView(id, wait: 400) as? NSButton else { return false }
+      button.performClick(nil)
+      try? await Task.sleep(for: .milliseconds(200))
+      return true
+    case .reviewBranch(let name):
+      guard let review = model?.review else { return false }
+      review.setBranch(name)
+      try? await Task.sleep(for: .milliseconds(200))
+      return true
+    case .reviewAccount(let text):
+      for _ in 0..<250 {
+        if let popup = await reviewView("review.account", wait: 1) as? NSPopUpButton,
+          let index = popup.itemTitles.firstIndex(where: { $0.contains(text) }) {
+          popup.selectItem(at: index)
+          _ = popup.sendAction(popup.action, to: popup.target)
+          try? await Task.sleep(for: .milliseconds(200))
+          return true
+        }
+        try? await Task.sleep(for: .milliseconds(20))
+      }
+      return false
+    case .reviewAddAccountFolder(let path), .reviewRemoveAccountFolder(let path):
+      guard let review = model?.review else { return false }
+      let changed: Bool
+      if case .reviewAddAccountFolder = step {
+        changed = ForgeAccountStore.add(path)
+      } else {
+        changed = ForgeAccountStore.remove(path)
+      }
+      try? await Task.sleep(for: .milliseconds(100))
+      await review.waitLookup()
+      return changed
+    case .reviewSubmit(let verdict):
+      guard let review = model?.review else { return false }
+      return await review.openSubmit(verdict)
+    case .reviewSubmitSend:
+      guard let review = model?.review else { return false }
+      await review.submit()
+      report("review-submit-send")
+      return true
+    case .reviewSummary(let text):
+      guard let review = model?.review else { return false }
+      review.remote.summary = text
+      return true
+    case .reviewMark:
+      guard let review = model?.review else { return false }
+      for _ in 0..<250 where review.headSha.isEmpty {
+        try? await Task.sleep(for: .milliseconds(20))
+      }
+      review.markReviewed(true)
+      return true
+    case .reviewReply(let index, let text):
+      guard let review = model?.review else { return false }
+      return await review.reply(index: index, text)
+    case .reviewResolve(let index), .reviewUnresolve(let index):
+      guard let review = model?.review else { return false }
+      return await review.resolve(index: index, resolved: step == .reviewResolve(index))
+    case .reviewRunAgent(let tool, let wait):
+      guard let review = model?.review else { return false }
+      for _ in 0..<500 where review.headSha.isEmpty || review.agent.availability[tool] == nil {
+        try? await Task.sleep(for: .milliseconds(20))
+      }
+      let agent = review.agent
+      agent.selectTool(tool)
+      if let level = LaunchArgs.current.reviewAgentLevel {
+        agent.level = level
+      }
+      if let mode = LaunchArgs.current.reviewAgentMode {
+        agent.mode = mode
+      }
+      agent.run()
+      if wait {
+        await agent.waitIdle()
+      }
+      return true
+    case .reviewCancelAgent:
+      guard let review = model?.review else { return false }
+      for _ in 0..<250 where !review.agent.running {
+        try? await Task.sleep(for: .milliseconds(20))
+      }
+      try? await Task.sleep(for: .milliseconds(1200))
+      review.agent.cancel()
+      await review.agent.waitIdle()
+      return true
+    case .reviewDismissFinding(let index):
+      guard let review = model?.review else { return false }
+      await review.agent.waitIdle()
+      review.agent.dismiss(index: index)
+      return true
+    case .reviewFindingToComment(let index):
+      guard let review = model?.review else { return false }
+      await review.agent.waitIdle()
+      await review.agent.toComment(index: index)
+      return true
+    case .reviewFix(let index):
+      guard let review = model?.review else { return false }
+      await review.agent.waitIdle()
+      review.agent.fix(index: index)
+      if !LaunchArgs.current.reviewAgentNoWait {
+        await review.agent.waitFixIdleOrConfirm()
+      }
+      return true
+    case .reviewSelectFinding(let index):
+      guard let review = model?.review else { return false }
+      await review.agent.waitIdle()
+      review.agent.select(index: index)
+      return true
+    case .reviewApplyFixes:
+      guard let review = model?.review else { return false }
+      await review.agent.waitIdle()
+      review.agent.applySelected()
+      if !LaunchArgs.current.reviewAgentNoWait {
+        await review.agent.waitFixIdleOrConfirm()
+      }
+      return true
+    case .reviewReload:
+      guard let review = model?.review else { return false }
+      let loaded = await review.reloadThreads(wait: true, settle: true)
+      report("review-reload-done loaded=\(loaded)")
+      return loaded
+    case .reviewScrollPanel:
+      guard let scroll = await reviewView("review.panel.scroll", wait: 400) as? NSScrollView, let document = scroll.documentView else { return false }
+      scroll.layoutSubtreeIfNeeded()
+      let clip = scroll.contentView
+      clip.scroll(to: NSPoint(x: 0, y: max(0, document.frame.height - clip.bounds.height)))
+      scroll.reflectScrolledClipView(clip)
+      try? await Task.sleep(for: .milliseconds(300))
+      return true
+    case .reviewFetched:
+      guard let review = model?.review else { return false }
+      review.fetched()
+      return true
     case .quitAfter, .closeWindow:
       return false
     }
+  }
+
+  private static func reviewView(_ id: String, wait: Int = 100) async -> NSView? {
+    func find(_ view: NSView, into found: inout [NSView]) {
+      if view.accessibilityIdentifier() == id {
+        found.append(view)
+      }
+      for child in view.subviews {
+        find(child, into: &found)
+      }
+    }
+    for _ in 0..<wait {
+      var found: [NSView] = []
+      if let content = NSApp.windows.first(where: { $0 is MainWindow })?.contentView {
+        find(content, into: &found)
+      }
+      if let top = found.max(by: { $0.convert($0.bounds, to: nil).maxY < $1.convert($1.bounds, to: nil).maxY }) {
+        return top
+      }
+      try? await Task.sleep(for: .milliseconds(20))
+    }
+    return nil
   }
 
   private static func press(_ key: String, _ flags: NSEvent.ModifierFlags) -> Bool {
@@ -279,7 +548,7 @@ enum EditSteps {
   }
 
   private static func answer(_ name: String) async -> Bool {
-    let ids = ["saveError", "conflict", "deleted"].map { "diff.\($0).\(name)" }
+    let ids = ["saveError", "conflict", "deleted"].map { "diff.\($0).\(name)" } + ["review.submitPreview.\(name)", "review.fixConfirm.\(name)"]
     for _ in 0..<50 {
       let sheets = NSApp.windows.compactMap(\.attachedSheet) + NSApp.windows.filter { $0.isVisible && $0.level == .modalPanel }
       for sheet in sheets {
@@ -287,12 +556,22 @@ enum EditSteps {
         guard let button = buttons.first(where: { ids.contains($0.accessibilityIdentifier()) }) else { continue }
         let ids = buttons.map { $0.accessibilityIdentifier() }.filter { !$0.isEmpty }.sorted()
         report("edit-alert title=\(sheet.title.isEmpty ? alertTitle(sheet.contentView) : sheet.title) ids=\(ids.joined(separator: ","))")
+        let confirm = button.accessibilityIdentifier().hasPrefix("review.fixConfirm")
         button.performClick(nil)
+        if confirm {
+          await model?.review.agent.waitFixIdle()
+        }
         return true
       }
       try? await Task.sleep(for: .milliseconds(100))
     }
     return false
+  }
+
+  private static func view(in view: NSView?, id: String) -> NSView? {
+    guard let view else { return nil }
+    if view.accessibilityIdentifier() == id { return view }
+    return view.subviews.lazy.compactMap { Self.view(in: $0, id: id) }.first
   }
 
   private static func buttons(in view: NSView?) -> [NSButton] {

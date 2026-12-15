@@ -26,7 +26,7 @@ if [ ! -d "$app" ]; then
 fi
 
 running() {
-  pgrep -f "^$target/Contents/MacOS/Glance" >/dev/null
+  [[ "$(lsappinfo list)" == *"bundle path=\"$target\""* ]]
 }
 
 if running; then

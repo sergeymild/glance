@@ -17,6 +17,8 @@ struct Opened: Sendable {
       switch plan?.tab {
       case .changes:
         opened.changes = ChangesPrefetch.load(repo, plan: plan)
+      case .review:
+        opened.changes = ChangesPrefetch.load(repo, plan: nil)
       case .history:
         opened.changes = ChangesPrefetch.load(repo, plan: nil)
         opened.history = HistoryPrefetch.load(repo, id: plan?.commit ?? opened.page.first?.id, plan: plan)

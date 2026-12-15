@@ -1,6 +1,6 @@
 # Contributing
 
-Glance is a read-and-sync git client: it shows changes, history and diffs, switches branches and worktrees, and runs fetch, pull and push. Committing, staging, discarding, stash, branch management, merge/rebase and conflict resolution are out of scope; pull requests for them will not be merged.
+Glance is a read-and-sync git client: it shows changes, history and diffs, switches branches and worktrees, and runs fetch, pull and push. It also reviews pull requests and merge requests (read, comment, send a verdict), but never creates, merges or closes them. Committing, staging, discarding, stash, branch management, merge/rebase and conflict resolution are out of scope; pull requests for them will not be merged.
 
 ## Requirements
 
@@ -48,6 +48,18 @@ open -g -n .build/xcode/Build/Products/Release/Glance.app --args \
 Such an instance keeps its settings and `glance.log` in the support dir. Do not test on the installed app or your own settings, and do not run checkout, fetch, pull or push in repositories you care about.
 
 Edit mode on the Changes tab (Edit button, ⌘E or a double-click on a diff line) opens the whole file in an editor and writes the working file on disk; it never stages the change or makes a commit. `./script/test-edit.sh` drives editing through launch steps (`--edit-line`, `--double-click-line`, `--type`, `--escape`, `--save`, …) that run in the order given. When any such step is present, `--checkout <branch>` becomes one of the steps at its place in that order; without them it checks the branch out at startup.
+
+## Review tests
+
+```sh
+./script/test-review.sh
+```
+
+runs the Review tab checks, one script per area in `script/test-review/`: accounts, agent, agentui, diff, drafts, filter, forge, persist, settings, submit, submitfixes, threads, threadsrich and panel. Options: `--no-build`, `--only <area>` and `--shots <dir>`.
+
+The tests use fake `gh`, `glab`, `claude` and `codex` from `script/test-review/fakes`, passed with `--tools-path <dir>`. The runner adds `--tools-only` to every launch, which makes that directory the only place the app looks for tools (a test without its own fakes gets an empty directory with a link to `git`). The fakes read `GH_CONFIG_DIR`, `GLAB_CONFIG_DIR` and `GH_TOKEN` and answer per account, and a fake `ssh` answers `ssh -G` for host aliases. The tests never reach the real services or networks, and they never run a real agent.
+
+The Review tab finds the right account per repository: it resolves SSH host aliases with `ssh -G`, collects the default gh or glab config plus every config found in the folders added under Settings, Accounts, and probes them in order with one read of the repository. Keep real folder names, logins and host aliases out of code, fixtures, docs and logs.
 
 ## Performance
 

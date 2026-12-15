@@ -1,6 +1,6 @@
 # Glance
 
-A native macOS git client for looking at work: what changed in the working copy, what is in the history, what a diff looks like, and a quick fix in place. It is a fast replacement for GitHub Desktop when you review code rather than commit it.
+A native macOS git client for looking at work: what changed in the working copy, what is in the history, what a diff looks like, and a quick fix in place. It is a fast replacement for GitHub Desktop when you review code rather than commit it. It also reviews GitHub pull requests and GitLab merge requests: it reads them and their discussions, sends comments and a verdict. It never creates, merges or closes them.
 
 The core is written in Rust (gix for reads, the system `git` for checkout, fetch, pull and push) and the UI is AppKit.
 
@@ -34,6 +34,7 @@ The core is written in Rust (gix for reads, the system `git` for checkout, fetch
 - Nested repositories ("Module") shown next to the parent.
 - Fetch, pull and push with GitHub Desktop-like states.
 - Repository picker with import from GitHub Desktop.
+- Review tab (⌘3): review a pull request or merge request, with optional AI review (see [Review](#review)).
 - `glance://` links to open a repository from other tools.
 
 ## Glance vs GitHub Desktop
@@ -80,7 +81,7 @@ Desktop prefetches history while it shows Changes, so switching to its History t
 | Force push | — | ✓ |
 | Merge, rebase | — | ✓ |
 | Conflict resolution | — | ✓ |
-| GitHub pull requests | — | ✓ |
+| Pull requests and merge requests | review only | ✓ |
 | Intel Macs | — | ✓ |
 | macOS before 26 | — | ✓ |
 | Windows | — | ✓ |
@@ -93,7 +94,7 @@ Desktop prefetches history while it shows Changes, so switching to its History t
 - Create, rename or delete worktrees.
 - Force push.
 - Merge or rebase, or resolve conflicts.
-- GitHub pull request integration.
+- Create, merge or close pull requests or merge requests. The Review tab only reads them and sends comments and a verdict.
 - Multiple windows.
 - Run on Intel Macs (Apple silicon only) or on macOS before 26.
 
@@ -116,7 +117,7 @@ Requirements:
 - macOS 26 or newer
 - git installed: Xcode Command Line Tools (`xcode-select --install`) or Homebrew git
 
-Glance shows author avatars by asking `avatars.githubusercontent.com` for the commit author's email; besides that, the only network traffic is git itself: your fetch, pull and push, and a background fetch every 30 minutes while a window is open.
+Glance shows author avatars by asking `avatars.githubusercontent.com` for the commit author's email. Besides that, the network traffic is git itself (your fetch, pull and push, and a background fetch every 30 minutes while a window is open), plus the `gh` and `glab` calls the Review tab makes and the `claude` or `codex` CLI when you run an AI review.
 
 ## Usage
 
@@ -134,7 +135,7 @@ open "glance://open?path=%2FUsers%2Fme%2Fproject&tab=changes"
 |---|---|
 | ⌘O | Open a repository |
 | ⌘T | Switch repository |
-| ⌘1 / ⌘2 | Changes / History tab |
+| ⌘1 / ⌘2 / ⌘3 | Changes / History / Review tab |
 | ⌘B | Show branches |
 | ⌘E | Edit the file |
 | ⇧⌘O | Open the file in its default app |
@@ -144,6 +145,7 @@ open "glance://open?path=%2FUsers%2Fme%2Fproject&tab=changes"
 | ⌘R | Refresh |
 | ⌃` | Open in Terminal |
 | ⇧⌘F | Show in Finder |
+| ⌘, | Settings |
 
 Repository, Copy Path copies the repository path.
 
@@ -170,6 +172,39 @@ On the Changes tab you can edit the whole file the diff shows. Double-click a di
 | ⌘/ | Toggle comment |
 | ⌘Z / ⇧⌘Z | Undo / redo |
 | ⇧⌘O | Open the file in its default app |
+
+## Review
+
+The Review tab (⌘3) reviews a pull request or merge request without leaving the app.
+
+- Pick a branch (local or remote) and a base: the PR or MR target, or origin/HEAD when there is none.
+- Files and the diff are taken against the merge-base of the two.
+- Read the PR or MR and its discussions; reply to threads and resolve them.
+- Draft comments on lines and ranges. Drafts are stored locally until you send them, and you can preview them first.
+- Send inline comments with a verdict: Approve, Request changes or Comment on GitHub; Approve, Comment or Revoke approval on GitLab.
+- Mark as reviewed sets a local mark, shown in History. It is not sent to the forge.
+
+Glance does not create, merge or close pull requests or merge requests.
+
+### GitHub and GitLab access
+
+Review uses your `gh` and `glab` CLIs, so both must be installed and logged in. For Enterprise or self-hosted hosts, log in to that host with them. Glance stores no tokens.
+
+If a remote uses an SSH host alias from your `~/.ssh/config`, Glance asks `ssh -G` for the real host name (and follows `url.<base>.insteadOf`). If different projects use different accounts, keep each project's `gh` or `glab` config in its own folder (`GH_CONFIG_DIR`, `GLAB_CONFIG_DIR`), add the parent folder in Settings, Accounts, and Glance finds configs up to two levels down. For each repository it picks the account that can open it, remembers the choice, and shows an Account popup in the Review panel when more than one account could be used. The folder list and the choices stay in Glance's own settings. For a forge behind Cloudflare Access, the Access token is passed to `gh` and `glab` as a command-line header, so other local users can see it with `ps`; it is short-lived.
+
+### AI review
+
+The Review tab can run an AI agent on the branch. It uses whichever `claude` or `codex` CLI you have installed, and runs in a temporary worktree.
+
+- Claude runs restricted: no shell, project settings and MCP servers are ignored, and only read-only tools are allowed. Fix runs may only edit files.
+- Codex reviews run in Codex's read-only sandbox with your own Codex configuration, and fixes in its workspace-write sandbox. Codex starts whatever MCP servers your own Codex configuration lists. Codex is less confined than Claude here, so use Claude when you review a branch you do not trust.
+- A fix cannot change anything outside the working files: Glance restores `.git/config`, `.git/hooks` and `.git/info` if the agent touched them, and refuses a patch that touches any file other than the finding's own.
+- Levels Low, Medium, High and Max; you choose the model.
+- Findings appear at their lines with Fix, To comment or Dismiss. Apply fixes edits the working copy and does not commit.
+- Comments-only mode produces comments and no fixes.
+- Comments are written in the repository's language: PR comments, then commit messages, then the system language. Settings can set it instead.
+
+Settings (⌘,) has the Review defaults: agent, model, level, comment language and "How to write review comments".
 
 ## Build from source
 
@@ -220,6 +255,7 @@ App timings, measured on an Apple M5 Max (Glance 0.2.0):
 | Keystroke in the editor (p95) | 4.9 ms | 8 ms |
 | Syntax highlight after a keystroke (p95) | 15 ms | 30 ms |
 | Save | 8 ms | 150 ms |
+| Review tab open, first file diff | 88 ms | 200 ms |
 
 ## Contributing
 

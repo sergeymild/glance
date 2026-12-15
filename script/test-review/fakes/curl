@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+here="$(cd "$(dirname "$0")" && pwd)"
+args="$*"
+printf '%s\n' "${args//$'\n'/ }" >> "$here/curl-argv.log"
+config="$(cat)"
+url="$(printf '%s\n' "$config" | sed -nE 's/^url = "(.*)"$/\1/p')"
+header="$(printf '%s\n' "$config" | sed -nE 's/^header = "(.*)"$/\1/p')"
+host="${url#https://}"
+host="${host%%/*}"
+printf '%s %s\n' "$host" "${header:+header}" >> "$here/curl.log"
+if [ -f "$here/curl-down" ]; then
+  echo "curl: (28) Operation timed out" >&2
+  exit 28
+fi
+if grep -qxF "$host" "$here/not-gitlab" 2> /dev/null; then
+  printf '<html>welcome</html>\n200\n'
+  exit 0
+fi
+if [ -f "$here/require-cf" ] && [ "$header" != "cf-access-token: $(cat "$here/cf-token" 2> /dev/null)" ]; then
+  printf '\n302\nhttps://team.cloudflareaccess.com/cdn-cgi/access/login/%s' "$host"
+  exit 0
+fi
+printf '{"message":"401 Unauthorized"}\n401\n'
+exit 0

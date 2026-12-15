@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+here="$(cd "$(dirname "$0")" && pwd)"
+printf '%s\n' "$*" >> "$here/cloudflared.log"
+if [ "${1:-}" = access ] && [ "${2:-}" = token ]; then
+  if [ -s "$here/cf-token" ]; then
+    cat "$here/cf-token"
+    exit 0
+  fi
+  echo "failed to find token" >&2
+  exit 1
+fi
+if [ "${1:-}" = access ] && [ "${2:-}" = login ]; then
+  [ -f "$here/login-slow" ] && sleep 3
+  printf 'aaa.bbb.ccc\n' > "$here/cf-token"
+  exit 0
+fi
+exit 2

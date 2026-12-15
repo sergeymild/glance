@@ -1,0 +1,12 @@
+[
+  {
+    "number": 7,
+    "title": "Add the thing",
+    "html_url": "https://github.com/octo/demo/pull/7",
+    "user": {"login": "ann"},
+    "state": "open",
+    "merged_at": null,
+    "head": {"ref": "feature", "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+    "base": {"ref": "main", "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+  }
+]

@@ -1,0 +1,40 @@
+[
+ {
+  "id": "g1g1",
+  "individual_note": true,
+  "notes": [
+   {
+    "id": 21,
+    "type": null,
+    "body": "## Dependency Audit Report\n\n**290 vulnerabilities found**\n\n<table><thead><tr><th>Package</th><th>Severity</th></tr></thead><tbody><tr><td>left-pad</td><td>\ud83d\udd34 critical</td></tr><tr><td>lodash</td><td>\ud83d\udfe0 high</td></tr></tbody></table>",
+    "created_at": "2026-12-03T10:00:00Z",
+    "updated_at": "2026-12-03T10:00:00Z",
+    "author": {
+     "username": "audit-bot"
+    },
+    "system": false,
+    "resolvable": false,
+    "resolved": false
+   }
+  ]
+ },
+ {
+  "id": "g2g2",
+  "individual_note": true,
+  "notes": [
+   {
+    "id": 22,
+    "type": null,
+    "body": "Plain words only.",
+    "created_at": "2026-12-04T10:00:00Z",
+    "updated_at": "2026-12-04T10:00:00Z",
+    "author": {
+     "username": "audit-bot"
+    },
+    "system": false,
+    "resolvable": false,
+    "resolved": false
+   }
+  ]
+ }
+]

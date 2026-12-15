@@ -34,7 +34,7 @@ fn has_ssh_override(workdir: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn run(workdir: &Path, args: &[&str]) -> Result<(), CoreError> {
+pub(crate) fn run(workdir: &Path, args: &[&str]) -> Result<(), CoreError> {
     let mut command = git_command();
     command
         .args(args)
@@ -96,7 +96,7 @@ fn count_only(repo: &gix::Repository, tip: ObjectId, hidden: ObjectId) -> (u32, 
     (count.min(WALK_CAP) as u32, count > WALK_CAP)
 }
 
-fn ahead_behind(repo: &gix::Repository, local: ObjectId, upstream: ObjectId) -> (u32, u32, bool) {
+pub(crate) fn ahead_behind(repo: &gix::Repository, local: ObjectId, upstream: ObjectId) -> (u32, u32, bool) {
     if local == upstream {
         return (0, 0, false);
     }

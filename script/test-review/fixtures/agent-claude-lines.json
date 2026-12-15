@@ -1,0 +1,9 @@
+{"type":"result","subtype":"success","is_error":false,"duration_ms":1200,"num_turns":3,"result":"","structured_output":{"findings":[
+{"id":"f2","path":"a.txt","side":"new","startLine":3,"endLine":3,"severity":"major","title":"Kept","scenario":"s","body":"b","patch":null},
+{"id":"f2","path":"b.txt","side":"new","startLine":1,"endLine":2,"severity":"minor","title":"Duplicate id","scenario":"s","body":"b","patch":null},
+{"id":"f9","path":"a.txt","side":"old","startLine":3,"endLine":3,"severity":"minor","title":"Removed line","scenario":"s","body":"b","patch":null},
+{"id":"f4","path":"a.txt","side":"new","startLine":500,"endLine":500,"severity":"major","title":"Far outside the hunk","scenario":"s","body":"b","patch":null},
+{"id":"f5","path":"b.txt","side":"old","startLine":1,"endLine":1,"severity":"minor","title":"Old side of an added file","scenario":"s","body":"b","patch":null},
+{"id":"f6","path":"a.txt","side":"new","startLine":5,"endLine":9,"severity":"minor","title":"Range leaves the hunk","scenario":"s","body":"b","patch":null},
+{"id":"f7","path":"a.txt","side":"new","startLine":1,"endLine":6,"severity":"nit","title":"Whole hunk","scenario":"s","body":"b","patch":null}
+]}}

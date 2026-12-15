@@ -7,6 +7,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
   func applicationWillFinishLaunching(_ notification: Notification) {
     _ = Timing.processStart
+    if let dir = LaunchArgs.current.supportDir {
+      try? "\(ProcessInfo.processInfo.processIdentifier)".write(
+        toFile: dir + "/glance.pid",
+        atomically: true,
+        encoding: .utf8
+      )
+    }
     signal(SIGPIPE, SIG_IGN)
     Task.detached(priority: .utility) { _ = gitToolsPath() }
     NSWindow.allowsAutomaticWindowTabbing = false
@@ -23,6 +30,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   func applicationDidFinishLaunching(_ notification: Notification) {
     UICapture.enable()
     UICapture.scheduleIdle()
+    ForgeProbe.startIfRequested()
+    AgentProbe.startIfRequested()
+    SettingsController.startIfRequested()
     guard LaunchArgs.current.dumpMenu else { return }
     Task {
       try? await Task.sleep(for: .seconds(2))
@@ -41,11 +51,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   }
 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-    guard let controller else { return .terminateNow }
+    model.review.flush()
+    let agent = model.review.agent
+    guard let controller else { return stop(agent) }
     let ready = controller.settleEdits("quit") { proceed in
-      NSApp.reply(toApplicationShouldTerminate: proceed)
+      guard proceed else {
+        NSApp.reply(toApplicationShouldTerminate: false)
+        return
+      }
+      Task {
+        await agent.shutdown()
+        NSApp.reply(toApplicationShouldTerminate: true)
+      }
     }
-    return ready ? .terminateNow : .terminateLater
+    return ready ? stop(agent) : .terminateLater
+  }
+
+  private func stop(_ agent: ReviewAgentModel) -> NSApplication.TerminateReply {
+    guard agent.busy else { return .terminateNow }
+    Task {
+      await agent.shutdown()
+      NSApp.reply(toApplicationShouldTerminate: true)
+    }
+    return .terminateLater
   }
 
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
@@ -108,6 +136,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
   }
 
+  @objc func openSettings(_ sender: Any?) {
+    SettingsController.show()
+  }
+
   @objc func switchRepo(_ sender: Any?) {
     model.togglePicker()
   }
@@ -132,6 +164,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
   @objc func showHistory(_ sender: Any?) {
     model.selectTab(.history)
+  }
+
+  @objc func showReview(_ sender: Any?) {
+    model.selectTab(.review)
   }
 
   @objc func toggleSidebar(_ sender: Any?) {

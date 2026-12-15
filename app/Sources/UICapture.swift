@@ -37,14 +37,15 @@ enum UICapture {
     let args = LaunchArgs.current
     let windows = NSApp.windows.filter { $0.isVisible }
     guard let main = windows.first(where: { $0.canBecomeMain }) else { return }
+    let popovers = windows.filter { $0 !== main && !$0.canBecomeMain && $0.className.contains("Popover") }
     if let path = args.snapshot {
-      snapshot(main, to: path)
+      snapshot(main, popovers: popovers, to: path)
     }
     if let path = args.dumpAx {
       var warm: [String] = []
       dump(main, depth: 0, into: &warm)
       try? await Task.sleep(for: .seconds(1))
-      write(path, [main] + [main.attachedSheet].compactMap { $0 })
+      write(path, [main] + [main.attachedSheet].compactMap { $0 } + popovers)
     }
   }
 
@@ -56,7 +57,7 @@ enum UICapture {
       report("popover-window-id=\(popover.windowNumber)")
     }
     if let path = args.snapshot {
-      snapshot(main, to: path)
+      snapshot(main, popovers: popovers, to: path)
     }
     if let path = args.dumpAx {
       var warm: [String] = []
@@ -77,7 +78,7 @@ enum UICapture {
     report("dump-ax=\(path)")
   }
 
-  private static func snapshot(_ window: NSWindow, to path: String) {
+  private static func snapshot(_ window: NSWindow, popovers: [NSWindow], to path: String) {
     guard
       let view = window.contentView?.superview ?? window.contentView,
       let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)
@@ -101,9 +102,31 @@ enum UICapture {
       sheetRep.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: false, hints: nil)
       NSGraphicsContext.restoreGraphicsState()
     }
+    for popover in popovers {
+      draw(popover, over: window, into: rep)
+    }
     guard let data = rep.representation(using: .png, properties: [:]) else { return }
     try? data.write(to: URL(fileURLWithPath: path))
     report("snapshot=\(path)")
+  }
+
+  private static func draw(_ popover: NSWindow, over window: NSWindow, into rep: NSBitmapImageRep) {
+    guard
+      let view = popover.contentView,
+      let popRep = view.bitmapImageRepForCachingDisplay(in: view.bounds),
+      let context = NSGraphicsContext(bitmapImageRep: rep)
+    else { return }
+    view.cacheDisplay(in: view.bounds, to: popRep)
+    let origin = NSPoint(x: popover.frame.minX - window.frame.minX, y: popover.frame.minY - window.frame.minY)
+    let rect = NSRect(origin: origin, size: view.bounds.size)
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = context
+    popover.effectiveAppearance.performAsCurrentDrawingAppearance {
+      NSColor.windowBackgroundColor.setFill()
+      rect.fill()
+    }
+    popRep.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: false, hints: nil)
+    NSGraphicsContext.restoreGraphicsState()
   }
 
   private static let legacyNames = [
@@ -131,9 +154,10 @@ enum UICapture {
     let frame = "\(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))x\(Int(f.height))"
     let enabled = value("isAccessibilityEnabled") as? Bool ?? true
     let current = (value("accessibilityValue") as? String).map { " value=\($0.replacingOccurrences(of: "\n", with: "\\n"))" } ?? ""
+    let help = (value("accessibilityHelp") as? String).flatMap { $0.isEmpty ? nil : " help=\($0)" } ?? ""
     let selected = (object as? NSTableView).map { " selectedRow=\($0.selectedRow)" } ?? ""
     let indent = String(repeating: "  ", count: depth)
-    lines.append("\(indent)\(role) id=\(id) label=\(label) frame=\(frame) enabled=\(enabled)\(current)\(selected)")
+    lines.append("\(indent)\(role) id=\(id) label=\(label) frame=\(frame) enabled=\(enabled)\(current)\(help)\(selected)")
     for child in value("accessibilityChildren") as? [Any] ?? [] {
       dump(child, depth: depth + 1, into: &lines)
     }
