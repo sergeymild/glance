@@ -9,6 +9,7 @@ final class ChangesModel {
   private(set) var loaded = false
   private(set) var error: String?
   private(set) var selectedPath: String?
+  @ObservationIgnored private var lostPath: String?
   private(set) var diff: DiffDocument?
   private(set) var diffError: String?
   private(set) var filter: StatusFilter = []
@@ -99,6 +100,7 @@ final class ChangesModel {
     pending = false
     error = nil
     selectedPath = nil
+    lostPath = nil
     diff = nil
     diffError = nil
     lastDiff = nil
@@ -330,6 +332,7 @@ final class ChangesModel {
     guard path != selectedPath else { return }
     dropCleanSession()
     selectedPath = path
+    lostPath = nil
     lastDiff = nil
     diffError = nil
     loadDiff()
@@ -577,8 +580,21 @@ final class ChangesModel {
         listShown()
       }
       let shown = filter.apply(list)
+      var restored = false
+      if let lost = lostPath, shown.contains(where: { $0.path == lost }) {
+        lostPath = nil
+        if selectedPath != lost, session == nil, editingPath == nil {
+          select(lost)
+          restored = selectedPath == lost
+          if EditMetrics.enabled {
+            report("changes-restored path=\(lost)")
+          }
+        }
+      }
       if let selectedPath, shown.contains(where: { $0.path == selectedPath }) {
-        loadDiff()
+        if !restored {
+          loadDiff()
+        }
       } else if let session, session.isDirty, session.path == selectedPath {
         let generation = generation
         let url = session.url
@@ -598,6 +614,7 @@ final class ChangesModel {
       changes = []
       revision += 1
       loaded = true
+      lostPath = selectedPath ?? lostPath
       selectedPath = nil
       diff = nil
       lastDiff = nil
@@ -607,6 +624,10 @@ final class ChangesModel {
 
   private func autoselect(_ list: [WorkingChange], first: ChangesPrefetch.First?) {
     let wanted = selectedPath == nil ? LaunchArgs.current.file : nil
+    if EditMetrics.enabled, let selectedPath {
+      report("changes-lost path=\(selectedPath)")
+    }
+    lostPath = selectedPath ?? lostPath
     selectedPath = Self.firstPath(list, filter: filter, wanted: wanted)
     diffError = nil
     if let first, first.path == selectedPath {

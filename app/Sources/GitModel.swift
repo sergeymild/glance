@@ -126,7 +126,7 @@ final class GitModel {
       if let state = result.0, state != sync {
         sync = state
       }
-      if let list = result.1, list != worktrees {
+      if let list = result.1?.filter({ !$0.isPrunable || $0.isLocked }), list != worktrees {
         worktrees = list
       }
       if let list = result.2 {
@@ -158,6 +158,15 @@ final class GitModel {
   func checkout(_ branch: BranchInfo) {
     branchesShown = false
     guard !branch.isCurrent else { return }
+    if let path = branch.worktree {
+      guard FileManager.default.fileExists(atPath: path) else {
+        report("checkout-blocked=missing-worktree")
+        alert(.checkout(branch.name), "The worktree folder is missing: \(RepositoryList.shorten(path))")
+        return
+      }
+      onOpenWorktree?(path)
+      return
+    }
     checkout(name: branch.name)
   }
 
@@ -189,6 +198,10 @@ final class GitModel {
   }
 
   func checkout(name: String) {
+    if let branch = branches.first(where: { !$0.isRemote && $0.name == name && $0.worktree != nil }) {
+      checkout(branch)
+      return
+    }
     perform(.checkout(name))
   }
 

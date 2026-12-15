@@ -187,6 +187,55 @@ final class DiffPaneController: NSViewController {
     return true
   }
 
+  func textGesture(from: (line: Int, col: Int), to: (line: Int, col: Int)?, clicks: Int) -> Bool {
+    guard
+      EditMetrics.enabled,
+      let first = table.row(forLine: from.line),
+      let last = to.map({ table.row(forLine: $0.line) }) ?? first,
+      let window = view.window
+    else { return false }
+    let list = table.table
+    list.scrollRowToVisible(first)
+    list.layoutSubtreeIfNeeded()
+    let digits = table.document?.digits ?? 3
+    let diff = table
+    let point = { (row: Int, col: Int) in
+      let rect = list.rect(ofRow: row)
+      let offset = diff.document.map { diff.text(row, $0.rows[row]).layout.x(col) } ?? 0
+      return list.convert(NSPoint(x: DiffMetrics.textX(digits) + offset, y: rect.midY), to: nil)
+    }
+    let event = { (type: NSEvent.EventType, at: NSPoint, count: Int) in
+      NSEvent.mouseEvent(
+        with: type,
+        location: at,
+        modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime,
+        windowNumber: window.windowNumber,
+        context: nil,
+        eventNumber: 0,
+        clickCount: count,
+        pressure: type == .leftMouseUp ? 0 : 1
+      )
+    }
+    let start = point(first, from.col)
+    let end = to.map { point(last, $0.col) } ?? start
+    var events: [NSEvent?] = []
+    for count in 1..<clicks {
+      events.append(event(.leftMouseDown, start, count))
+      events.append(event(.leftMouseUp, start, count))
+    }
+    events.append(event(.leftMouseDown, start, clicks))
+    if to != nil {
+      events.append(event(.leftMouseDragged, end, clicks))
+    }
+    events.append(event(.leftMouseUp, to == nil ? start : end, clicks))
+    guard !events.contains(where: { $0 == nil }) else { return false }
+    for next in events.compactMap({ $0 }) {
+      NSApp.postEvent(next, atStart: false)
+    }
+    return true
+  }
+
   func doubleClick(line: Int) -> Bool {
     guard EditMetrics.enabled, let row = table.row(forLine: line), let window = view.window else { return false }
     let list = table.table
@@ -199,7 +248,7 @@ final class DiffPaneController: NSViewController {
         NSEvent.mouseEvent(
           with: type,
           location: point,
-          modifierFlags: [],
+          modifierFlags: [.option],
           timestamp: ProcessInfo.processInfo.systemUptime,
           windowNumber: window.windowNumber,
           context: nil,
@@ -286,15 +335,6 @@ enum DiffMetrics {
     }
   }
 
-  static func column(_ index: Int, in text: NSString, tabs: Bool) -> Int {
-    guard tabs else { return index }
-    var column = 0
-    for i in 0..<min(index, text.length) {
-      column = text.character(at: i) == 9 ? (column / 4 + 1) * 4 : column + 1
-    }
-    return column
-  }
-
   static let noNewlineAttributes: [NSAttributedString.Key: Any] = [
     .font: NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask),
     .foregroundColor: Palette.noNewlineText,
@@ -313,13 +353,108 @@ enum DiffMetrics {
   }()
 }
 
+final class DiffTable: NSTableView {
+  weak var owner: DiffTableView?
+
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+      NotificationCenter.default.removeObserver(self, name: name, object: nil)
+      if let window {
+        NotificationCenter.default.addObserver(self, selector: #selector(keyChanged), name: name, object: window)
+      }
+    }
+  }
+
+  @objc private func keyChanged(_ notification: Notification) {
+    owner?.redrawText()
+  }
+
+  override func becomeFirstResponder() -> Bool {
+    let result = super.becomeFirstResponder()
+    owner?.redrawText()
+    return result
+  }
+
+  override func resignFirstResponder() -> Bool {
+    let result = super.resignFirstResponder()
+    owner?.redrawText()
+    return result
+  }
+
+  override func mouseDown(with event: NSEvent) {
+    guard let owner else { return }
+    owner.textDown(event)
+    guard owner.selecting, let window else { return }
+    NSEvent.startPeriodicEvents(afterDelay: 0.05, withPeriod: 0.05)
+    defer {
+      NSEvent.stopPeriodicEvents()
+    }
+    let mask: NSEvent.EventTypeMask = [.leftMouseDragged, .leftMouseUp, .periodic]
+    while let next = window.nextEvent(matching: mask, until: .distantFuture, inMode: .eventTracking, dequeue: true) {
+      switch next.type {
+      case .leftMouseUp:
+        owner.textUp(next)
+        return
+      case .leftMouseDragged:
+        owner.textDragged(next)
+        autoscroll(with: next)
+      default:
+        guard
+          NSEvent.pressedMouseButtons & 1 != 0,
+          let held = NSEvent.mouseEvent(
+            with: .leftMouseDragged,
+            location: window.mouseLocationOutsideOfEventStream,
+            modifierFlags: [],
+            timestamp: next.timestamp,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+          )
+        else { continue }
+        owner.textDragged(held)
+        autoscroll(with: held)
+      }
+    }
+  }
+
+  @objc func copy(_ sender: Any?) {
+    owner?.copySelection()
+  }
+
+  override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+    if item.action == #selector(copy(_:)) {
+      return owner?.hasTextSelection ?? false
+    }
+    return super.validateUserInterfaceItem(item)
+  }
+}
+
+struct DiffPosition: Equatable {
+  let row: Int
+  let col: Int
+
+  static func < (a: DiffPosition, b: DiffPosition) -> Bool {
+    (a.row, a.col) < (b.row, b.col)
+  }
+}
+
 final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
-  let table = NSTableView()
+  static var board = NSPasteboard.general
+  let table = DiffTable()
   var document: DiffDocument?
   var onDoubleClick: ((Int) -> Void)?
   var review: ReviewActions?
   private(set) var annotations = DiffAnnotations.empty
   private var drag: (anchor: Int, current: Int)?
+  private var textAnchor: DiffPosition?
+  private var textHead: DiffPosition?
+  private(set) var selecting = false
+  private var textUnit = 1
+  private var anchorStart: DiffPosition?
+  private var anchorEnd: DiffPosition?
   private var annotatedWidth: CGFloat = 0
   private var base: DiffDocument?
   var cache: [Int: DiffText] = [:]
@@ -337,7 +472,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     table.selectionHighlightStyle = .none
     table.gridStyleMask = []
     table.backgroundColor = Theme.card
-    table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+    table.columnAutoresizingStyle = .noColumnAutoresizing
     table.allowsColumnResizing = false
     let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("line"))
     column.resizingMask = .autoresizingMask
@@ -345,8 +480,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     table.dataSource = self
     table.delegate = self
     table.setAccessibilityIdentifier("diff.view")
-    table.target = self
-    table.doubleAction = #selector(doubleClicked)
+    table.owner = self
     documentView = table
     NotificationCenter.default.addObserver(self, selector: #selector(fullFileChanged), name: DiffOptions.changed, object: nil)
     postsFrameChangedNotifications = true
@@ -370,6 +504,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     base = next
     document = next
     annotations = .empty
+    clearTextSelection()
     cache.removeAll()
     resize()
     table.reloadData()
@@ -386,6 +521,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     let pending = task
     Task {
       await pending?.value
+      table.layoutSubtreeIfNeeded()
       EditSteps.tableSettled()
     }
   }
@@ -400,6 +536,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     }
     let anchor = topLineNumber()
     document = base
+    clearTextSelection()
     cache.removeAll()
     resize()
     table.reloadData()
@@ -408,8 +545,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     autoExpand()
   }
 
-  @objc private func doubleClicked() {
-    let row = table.clickedRow
+  private func edit(row: Int) {
     guard let document, document.rows.indices.contains(row), let line = line(at: row, in: document) else { return }
     onDoubleClick?(line)
   }
@@ -509,6 +645,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         return line.kind != .context
       }
       document = next
+      clearTextSelection()
       cache.removeAll()
       resize()
       table.reloadData()
@@ -530,7 +667,26 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
       width = max(width, ceil(DiffMetrics.textX(document.digits) + text.width + DiffMetrics.noNewlineWidth + 16))
     }
     column.minWidth = width
-    column.width = max(width, table.enclosingScrollView?.contentSize.width ?? width)
+    fit()
+  }
+
+  private func fit() {
+    guard let column = table.tableColumns.first else { return }
+    let width = max(column.minWidth, contentSize.width)
+    if column.width != width {
+      column.width = width
+    }
+    var cells = 0
+    table.enumerateAvailableRowViews { rowView, _ in
+      guard let cell = rowView.view(atColumn: 0) as? NSView else { return }
+      if cell.frame.width != width {
+        cell.setFrameSize(NSSize(width: width, height: cell.frame.height))
+      }
+      cells = Int(cell.frame.width)
+    }
+    if EditMetrics.enabled {
+      report("diff-width need=\(Int(column.minWidth)) column=\(Int(column.width)) table=\(Int(table.frame.width)) visible=\(Int(contentSize.width)) cells=\(cells)")
+    }
   }
 
   func press(_ button: ExpandButton) {
@@ -608,6 +764,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     }
     let mapped = anchor < prefix ? anchor : anchor >= a.count - suffix ? anchor + delta : prefix
     document = next
+    clearTextSelection()
     cache.removeAll()
     table.beginUpdates()
     table.removeRows(at: IndexSet(prefix..<(a.count - suffix)), withAnimation: [])
@@ -659,6 +816,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
   }
 
   @objc private func widthChanged() {
+    fit()
     guard let document, !annotations.isEmpty else { return }
     let width = contentSize.width
     guard width != annotatedWidth else { return }
@@ -763,6 +921,193 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     }
   }
 
+  private func isLine(_ row: Int) -> Bool {
+    guard let document, document.rows.indices.contains(row), case .line = document.rows[row] else { return false }
+    return true
+  }
+
+  private func length(of row: Int) -> Int {
+    guard let document, document.rows.indices.contains(row) else { return 0 }
+    return text(row, document.rows[row]).string.length
+  }
+
+  private func textPosition(_ event: NSEvent) -> DiffPosition {
+    let point = table.convert(event.locationInWindow, from: nil)
+    guard let document, !document.rows.isEmpty else { return DiffPosition(row: 0, col: 0) }
+    if point.y < 0 {
+      return DiffPosition(row: 0, col: 0)
+    }
+    let row = table.row(at: point)
+    guard row >= 0 else {
+      let last = document.rows.count - 1
+      return DiffPosition(row: last, col: length(of: last))
+    }
+    return DiffPosition(row: row, col: index(atX: point.x, row: row))
+  }
+
+  private func index(atX x: CGFloat, row: Int) -> Int {
+    guard let document, document.rows.indices.contains(row) else { return 0 }
+    let line = text(row, document.rows[row])
+    let local = x - DiffMetrics.textX(document.digits)
+    guard local > 0 else { return 0 }
+    return line.layout.index(atX: local)
+  }
+
+  private func wordRange(_ position: DiffPosition) -> Range<Int> {
+    guard let document else { return 0..<0 }
+    let string = text(position.row, document.rows[position.row]).string.string as NSString
+    guard string.length > 0 else { return 0..<0 }
+    let at = min(position.col, string.length - 1)
+    func kind(_ i: Int) -> Int {
+      let c = string.character(at: i)
+      if c == 32 || c == 9 {
+        return 1
+      }
+      if c == 95 || (c < 128 ? CharacterSet.alphanumerics.contains(Unicode.Scalar(c)!) : true) {
+        return 0
+      }
+      return 2 + Int(c)
+    }
+    let want = kind(at)
+    var from = at
+    var to = at + 1
+    while from > 0, kind(from - 1) == want {
+      from -= 1
+    }
+    while to < string.length, kind(to) == want {
+      to += 1
+    }
+    return from..<to
+  }
+
+  func textDown(_ event: NSEvent) {
+    window?.makeFirstResponder(table)
+    guard let document else { return }
+    let point = table.convert(event.locationInWindow, from: nil)
+    let row = table.row(at: point)
+    if event.clickCount == 2, event.modifierFlags.contains(.option) {
+      edit(row: row)
+      return
+    }
+    guard point.x >= DiffMetrics.textX(document.digits), isLine(row) else {
+      clearTextSelection()
+      return
+    }
+    let position = textPosition(event)
+    if event.modifierFlags.contains(.shift), textAnchor != nil, anchorStart != nil {
+      selecting = true
+      extendText(to: position)
+      return
+    }
+    textUnit = min(event.clickCount, 3)
+    let (start, end) = unit(at: position)
+    anchorStart = start
+    anchorEnd = end
+    selecting = true
+    setTextSelection(start, end)
+  }
+
+  func textDragged(_ event: NSEvent) {
+    guard selecting else { return }
+    extendText(to: textPosition(event))
+  }
+
+  private func extendText(to position: DiffPosition) {
+    guard let anchorStart, let anchorEnd else { return }
+    let (start, end) = unit(at: position)
+    if position < anchorStart {
+      setTextSelection(start, anchorEnd)
+    } else {
+      setTextSelection(anchorStart, end)
+    }
+  }
+
+  private func unit(at position: DiffPosition) -> (DiffPosition, DiffPosition) {
+    switch textUnit {
+    case 1:
+      return (position, position)
+    case 2:
+      guard length(of: position.row) > 0 else { return lineUnit(position.row) }
+      let range = wordRange(position)
+      return (DiffPosition(row: position.row, col: range.lowerBound), DiffPosition(row: position.row, col: range.upperBound))
+    default:
+      return lineUnit(position.row)
+    }
+  }
+
+  private func lineUnit(_ row: Int) -> (DiffPosition, DiffPosition) {
+    let start = DiffPosition(row: row, col: 0)
+    if isLine(row + 1) {
+      return (start, DiffPosition(row: row + 1, col: 0))
+    }
+    return (start, DiffPosition(row: row, col: length(of: row)))
+  }
+
+  func textUp(_ event: NSEvent) {
+    selecting = false
+  }
+
+  private func setTextSelection(_ anchor: DiffPosition?, _ head: DiffPosition?) {
+    guard anchor != textAnchor || head != textHead else { return }
+    textAnchor = anchor
+    textHead = head
+    refreshTextSelection()
+  }
+
+  private func clearTextSelection() {
+    selecting = false
+    anchorStart = nil
+    anchorEnd = nil
+    guard textAnchor != nil || textHead != nil else { return }
+    textAnchor = nil
+    textHead = nil
+    refreshTextSelection()
+  }
+
+  private func refreshTextSelection() {
+    table.enumerateAvailableRowViews { rowView, row in
+      (rowView.view(atColumn: 0) as? DiffLineView)?.highlight = textSelection(row)
+    }
+  }
+
+  private func textSelection(_ row: Int) -> TextHighlight? {
+    guard let anchor = textAnchor, let head = textHead, anchor != head, isLine(row) else { return nil }
+    let (first, last) = anchor < head ? (anchor, head) : (head, anchor)
+    guard row >= first.row, row <= last.row else { return nil }
+    let size = length(of: row)
+    let from = row == first.row ? min(first.col, size) : 0
+    let to = row == last.row ? min(last.col, size) : size
+    return TextHighlight(range: NSRange(location: from, length: max(0, to - from)), newline: row < last.row)
+  }
+
+  var hasTextSelection: Bool {
+    textAnchor != nil && textHead != nil && textAnchor != textHead
+  }
+
+  func redrawText() {
+    table.enumerateAvailableRowViews { rowView, _ in
+      (rowView.view(atColumn: 0) as? DiffLineView)?.needsDisplay = true
+    }
+  }
+
+  func copySelection() {
+    guard let document, let anchor = textAnchor, let head = textHead, anchor != head else { return }
+    let (first, last) = anchor < head ? (anchor, head) : (head, anchor)
+    var parts: [String] = []
+    for row in first.row...last.row {
+      guard let highlight = textSelection(row) else { continue }
+      let string = text(row, document.rows[row]).string.string as NSString
+      parts.append(string.substring(with: highlight.range))
+    }
+    guard !parts.isEmpty else { return }
+    let value = parts.joined(separator: "\n")
+    Self.board.clearContents()
+    Self.board.setString(value, forType: .string)
+    if EditMetrics.enabled {
+      report("diff-copied=\(value.replacingOccurrences(of: "\n", with: "\\n"))")
+    }
+  }
+
   private func refreshSelection() {
     let range = selectedRows
     table.enumerateAvailableRowViews { rowView, row in
@@ -826,6 +1171,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
       view.marked = false
     }
     view.selected = selectedRows?.contains(row) ?? false
+    view.highlight = textSelection(row)
     view.needsDisplay = true
     return view
   }
@@ -845,9 +1191,100 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
 }
 
 @MainActor
+final class DiffLayout {
+  private let string: NSAttributedString
+  private let tabs: Bool
+  private(set) lazy var plain = !tabs && string.string.utf8.allSatisfy { $0 < 128 }
+  private lazy var offsets: [CGFloat] = measure()
+  private lazy var bounds: [Int] = boundaries()
+
+  init(_ string: NSAttributedString, tabs: Bool) {
+    self.string = string
+    self.tabs = tabs
+  }
+
+  func x(_ index: Int) -> CGFloat {
+    let index = min(max(index, 0), string.length)
+    if plain {
+      return CGFloat(index) * DiffMetrics.charWidth
+    }
+    return offsets[index]
+  }
+
+  func index(atX x: CGFloat) -> Int {
+    if plain {
+      return min(max(Int((x / DiffMetrics.charWidth).rounded()), 0), string.length)
+    }
+    var low = 0
+    var high = bounds.count - 1
+    while low < high {
+      let mid = (low + high) / 2
+      if offsets[bounds[mid]] < x {
+        low = mid + 1
+      } else {
+        high = mid
+      }
+    }
+    guard low > 0 else { return bounds[0] }
+    let before = offsets[bounds[low - 1]]
+    return x - before < offsets[bounds[low]] - x ? bounds[low - 1] : bounds[low]
+  }
+
+  private func boundaries() -> [Int] {
+    var result: [Int] = []
+    let ns = string.string as NSString
+    ns.enumerateSubstrings(in: NSRange(location: 0, length: ns.length), options: .byComposedCharacterSequences) { _, range, _, _ in
+      result.append(range.location)
+    }
+    result.append(ns.length)
+    return result
+  }
+
+  private func measure() -> [CGFloat] {
+    let ns = string.string as NSString
+    let length = ns.length
+    let interval = DiffMetrics.charWidth * 4
+    var result = [CGFloat](repeating: 0, count: length + 1)
+    var base: CGFloat = 0
+    var location = 0
+    while true {
+      let tab = ns.range(of: "\t", range: NSRange(location: location, length: length - location)).location
+      let end = tab == NSNotFound ? length : tab
+      if end > location {
+        let line = CTLineCreateWithAttributedString(string.attributedSubstring(from: NSRange(location: location, length: end - location)))
+        let count = end - location
+        var local = [CGFloat](repeating: -1, count: count + 1)
+        CTLineEnumerateCaretOffsets(line) { offset, index, leading, _ in
+          if leading, index >= 0, index <= count {
+            local[index] = offset
+          }
+        }
+        local[count] = CTLineGetTypographicBounds(line, nil, nil, nil)
+        var next = local[count]
+        for index in stride(from: count, through: 0, by: -1) {
+          if local[index] < 0 {
+            local[index] = next
+          }
+          next = local[index]
+          result[location + index] = base + local[index]
+        }
+        base = result[end]
+      } else {
+        result[location] = base
+      }
+      guard end < length else { break }
+      base = ((base / interval).rounded(.down) + 1) * interval
+      location = end + 1
+    }
+    return result
+  }
+}
+
+@MainActor
 struct DiffText {
   let string: NSAttributedString
   let tabs: Bool
+  let layout: DiffLayout
   let width: CGFloat
   var words: [NSRange] = []
   var wordColor: NSColor?
@@ -888,6 +1325,7 @@ struct DiffText {
       tabs = line.text.contains("\t")
       width = line.noNewline ? ceil(s.size().width) : 0
     }
+    layout = DiffLayout(string, tabs: tabs)
   }
 
   private static func make(_ text: String, color: NSColor) -> NSMutableAttributedString {
@@ -898,6 +1336,11 @@ struct DiffText {
       attributes: [.font: DiffMetrics.font, .foregroundColor: color, .paragraphStyle: DiffMetrics.paragraph]
     )
   }
+}
+
+struct TextHighlight: Equatable {
+  let range: NSRange
+  let newline: Bool
 }
 
 private class DiffLineView: NSView {
@@ -912,6 +1355,13 @@ private class DiffLineView: NSView {
   var last = false
   var onPress: ((ExpandButton) -> Void)?
   var marked = false
+  var highlight: TextHighlight? {
+    didSet {
+      if highlight != oldValue {
+        needsDisplay = true
+      }
+    }
+  }
   var selected = false {
     didSet {
       if selected != oldValue {
@@ -951,8 +1401,12 @@ private class DiffLineView: NSView {
   }
 
   override func setFrameSize(_ newSize: NSSize) {
+    let resized = newSize != frame.size
     super.setFrameSize(newSize)
     layoutButtons()
+    if resized {
+      needsDisplay = true
+    }
   }
 
   private func drawPlus() {
@@ -1067,6 +1521,7 @@ private class DiffLineView: NSView {
         (sign as NSString).draw(at: NSPoint(x: gutterW + (DiffMetrics.signWidth - w) / 2, y: y), withAttributes: attrs)
       }
       drawWords(x: textX, dirtyRect: dirtyRect)
+      drawHighlight(x: textX)
       drawText(x: textX, y: y, dirtyRect: dirtyRect)
       if line.noNewline {
         drawNoNewline(x: textX + (text?.width ?? 0), y: y)
@@ -1085,15 +1540,24 @@ private class DiffLineView: NSView {
     }
   }
 
+  private func drawHighlight(x: CGFloat) {
+    guard let highlight, let text else { return }
+    let cw = DiffMetrics.charWidth
+    let from = text.layout.x(highlight.range.location)
+    let to = text.layout.x(NSMaxRange(highlight.range))
+    let extra = highlight.newline ? cw : 0
+    let active = window?.isKeyWindow == true && window?.firstResponder is DiffTable
+    (active ? NSColor.selectedTextBackgroundColor : NSColor.unemphasizedSelectedTextBackgroundColor).setFill()
+    NSRect(x: x + from, y: 0, width: to - from + extra, height: bounds.height).fill()
+  }
+
   private func drawWords(x: CGFloat, dirtyRect: NSRect) {
     guard let text, let color = text.wordColor, !text.words.isEmpty else { return }
-    let ns = text.string.string as NSString
-    let cw = DiffMetrics.charWidth
     color.setFill()
     for range in text.words {
-      let from = CGFloat(DiffMetrics.column(range.location, in: ns, tabs: text.tabs))
-      let to = CGFloat(DiffMetrics.column(range.location + range.length, in: ns, tabs: text.tabs))
-      let rect = NSRect(x: x + from * cw, y: 2, width: (to - from) * cw, height: bounds.height - 4)
+      let from = text.layout.x(range.location)
+      let to = text.layout.x(range.location + range.length)
+      let rect = NSRect(x: x + from, y: 2, width: to - from, height: bounds.height - 4)
       guard rect.intersects(dirtyRect) else { continue }
       NSBezierPath(roundedRect: rect, xRadius: DiffMetrics.wordRadius, yRadius: DiffMetrics.wordRadius).fill()
     }
@@ -1116,7 +1580,7 @@ private class DiffLineView: NSView {
     guard let text, text.string.length > 0 else { return }
     let s = text.string
     let cw = DiffMetrics.charWidth
-    if s.length > 1000, !text.tabs {
+    if s.length > 1000, text.layout.plain {
       let first = max(0, Int(floor((dirtyRect.minX - x) / cw)) - 1)
       let end = min(s.length, Int(ceil((dirtyRect.maxX - x) / cw)) + 1)
       guard first < end else { return }

@@ -114,6 +114,16 @@ area_filter() {
   check "a filter set while the menu is open narrows the list and Clear appears" "$ok"
   stop
 
+  run "$repo" --review-branch feature --tools-path "$fakes" --wait-ms 1200 --show-filter --wait-ms 1200 --capture-to "$tmp/pop-before" --press-filter modified --wait-ms 800 --capture-to "$tmp/pop-after"
+  frames() {
+    grep -E "AXPopover|id=filter.popover|id=filter.(new|comments) " "$1" | sed -E 's/^ *//; s/ label=[^=]* frame=/ frame=/; s/ enabled.*//'
+  }
+  ok=0
+  expect_log "edit-steps-done" 40 && [ -n "$(frames "$tmp/pop-before.ax.txt")" ] && expect_ax "$tmp/pop-after.ax.txt" "id=filter.modified .*value=1" && expect_ax "$tmp/pop-after.ax.txt" "id=filter.clear" \
+    && [ "$(sed -nE 's/.*glance: popover-frame=(.*)$/\1/p' "$log" | sort -u | wc -l | tr -d ' ')" = 1 ] && [ "$(frames "$tmp/pop-before.ax.txt")" = "$(frames "$tmp/pop-after.ax.txt")" ] && ok=1
+  check "clicking a row in the Review menu does not move or resize the popover or its rows" "$ok"
+  stop
+
   ax="$tmp/ax-filter-branch.txt"
   run "$repo" --review-branch feature --tools-path "$fakes" --wait-ms 1200 --set-filter new --review-set-branch other --wait-ms 1500 --capture --dump-ax "$ax"
   ok=0

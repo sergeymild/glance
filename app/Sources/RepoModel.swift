@@ -453,6 +453,13 @@ final class RepoModel {
       pageTask?.cancel()
       loadingPage = false
       pageFailed = false
+      let known = Set(commits.map(\.id))
+      let fresh = Array(page.prefix { !known.contains($0.id) })
+      let rest = page.dropFirst(fresh.count)
+      if !fresh.isEmpty, !rest.isEmpty, rest.map(\.id) == commits.prefix(rest.count).map(\.id) {
+        commits.insert(contentsOf: fresh, at: 0)
+        return
+      }
       commits = []
       append(page)
       if let id = selectedCommitId, !page.contains(where: { $0.id == id }) {
@@ -464,6 +471,9 @@ final class RepoModel {
   func refreshOnFocus() {
     if let loadedAt, ContinuousClock.now - loadedAt < .seconds(1) {
       return
+    }
+    if EditMetrics.enabled {
+      report("refresh-on-focus")
     }
     changes.refreshOnFocus()
     git.refresh()

@@ -25,12 +25,12 @@ The core is written in Rust (gix for reads, the system `git` for checkout, fetch
 
 - Changes tab: working copy against HEAD, updated live.
 - History tab: commit list, per-commit file list and diffs.
-- Diffs with tree-sitter syntax highlighting, word-level change marks inside modified lines and context expansion.
+- Diffs with tree-sitter syntax highlighting, word-level change marks inside modified lines and context expansion. Select diff text with the mouse and copy it with ⌘C; long lines scroll sideways.
 - Status filter on every changed files list.
 - Edit mode: change the whole file in place from its diff (see [Editing](#editing)).
 - Themes: light and dark themes from the View menu, plus your own as JSON files (View → Open Themes Folder).
-- Branches: switch and check out branches with ahead/behind counts.
-- Worktrees: switch between linked worktrees of a repository.
+- Branches: switch and check out branches with ahead/behind counts. A branch checked out in another worktree is marked with a folder, and picking it opens that worktree.
+- Worktrees: switch between linked worktrees of a repository. The list refreshes when Glance comes to the front; a worktree whose folder is gone is hidden, except a locked one (say, on an unmounted volume), which stays in the list marked Missing and cannot be opened. Worktrees nested inside the repository folder do not show up in its Changes.
 - Nested repositories ("Module") shown next to the parent.
 - Fetch, pull and push with GitHub Desktop-like states.
 - Repository picker with import from GitHub Desktop.
@@ -151,7 +151,7 @@ Repository, Copy Path copies the repository path.
 
 ## Editing
 
-On the Changes tab you can edit the whole file the diff shows. Double-click a diff line, press the Edit button or ⌘E; Esc, ⌘E or the same button leaves Edit mode and saves. Editing writes the working file on disk; it never stages anything or makes a commit.
+On the Changes tab you can edit the whole file the diff shows. Option-double-click a diff line, press the Edit button or ⌘E; Esc, ⌘E or the same button leaves Edit mode and saves. Editing writes the working file on disk; it never stages anything or makes a commit.
 
 - Syntax highlighting with tree-sitter, line numbers and change bars against HEAD in the gutter. Line numbers roll to their new values as lines are inserted.
 - Find (⌘F) in the file; with a one-line selection it searches for that text right away. Undo and redo.
@@ -163,7 +163,11 @@ On the Changes tab you can edit the whole file the diff shows. Double-click a di
 
 | Shortcut | Action |
 |---|---|
-| Double-click a diff line | Edit the file at that line |
+| Option-double-click a diff line | Edit the file at that line |
+| Drag over diff text, then ⌘C | Copy the selected text (without line numbers and +/- marks) |
+| Double-click a word in the diff | Select the word (triple-click: the line) |
+| Double- or triple-click and drag | Extend the selection by words or lines, in either direction |
+| Shift-click | Extend the selection to the click |
 | ⌘E | Enter or leave Edit mode |
 | Esc | Leave Edit mode |
 | ⌘S | Save |

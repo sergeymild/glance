@@ -124,6 +124,7 @@ pub struct BranchInfo {
     pub behind: u32,
     pub counts_capped: bool,
     pub tip_time_unix: i64,
+    pub worktree: Option<String>,
 }
 
 #[derive(uniffi::Record)]

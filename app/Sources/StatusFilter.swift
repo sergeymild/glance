@@ -193,8 +193,8 @@ final class FilterPopoverController: NSViewController {
     nil
   }
 
-  static func size(kinds: Int, flags: Int = 0, active: Bool) -> NSSize {
-    let clearHeight = active ? rowHeight + 4 : 0
+  static func size(kinds: Int, flags: Int = 0) -> NSSize {
+    let clearHeight = rowHeight + 4
     let gap = flags > 0 ? flagGap : 0
     let height = inset + captionHeight + CGFloat(kinds + flags) * rowHeight + gap + clearHeight + inset
     return NSSize(width: width, height: height)
@@ -262,9 +262,11 @@ final class FilterPopoverController: NSViewController {
   private func refresh() {
     guard isViewLoaded else { return }
     let active = !filter.isEmpty || !flagFilter.isEmpty
-    let size = Self.size(kinds: kinds.count, flags: flags.count, active: active)
-    preferredContentSize = size
-    root.frame = NSRect(origin: .zero, size: size)
+    let size = Self.size(kinds: kinds.count, flags: flags.count)
+    if root.superview == nil {
+      preferredContentSize = size
+      root.frame = NSRect(origin: .zero, size: size)
+    }
     let width = size.width - Self.inset * 2
     caption.frame = NSRect(x: Self.inset + 6, y: Self.inset + 4, width: width - 12, height: 16)
     var y = Self.inset + Self.captionHeight

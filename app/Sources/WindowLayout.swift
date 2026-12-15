@@ -212,6 +212,7 @@ final class ContentController: NSViewController {
   private var body: NSView?
   private var history: HistoryDetail?
   private var review: ReviewDetail?
+  private var focusedAt: ContinuousClock.Instant?
 
   var commitFilesCollapsed: Bool {
     history?.collapsed ?? HistoryDetail.initialCollapsed
@@ -301,10 +302,30 @@ final class ContentController: NSViewController {
       name: NSWindow.didBecomeKeyNotification,
       object: nil
     )
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(appBecameActive),
+      name: NSApplication.didBecomeActiveNotification,
+      object: nil
+    )
+  }
+
+  @objc private func appBecameActive(_ notification: Notification) {
+    let active = NSApp.mainWindow ?? NSApp.keyWindow ?? NSApp.windows.first(where: \.isVisible)
+    guard let window = view.window, window === active else { return }
+    focused()
   }
 
   @objc private func windowBecameKey(_ notification: Notification) {
-    guard let window = notification.object as? NSWindow, window.canBecomeMain else { return }
+    guard let window = notification.object as? NSWindow, window === view.window, window.canBecomeMain else { return }
+    focused()
+  }
+
+  private func focused() {
+    if let focusedAt, ContinuousClock.now - focusedAt < .milliseconds(500) {
+      return
+    }
+    focusedAt = .now
     model.refreshOnFocus()
   }
 

@@ -68,6 +68,18 @@ enum EditSteps {
         model.setChangesFilter(status)
       }
       return true
+    case .pressFilter(let name):
+      let id = "filter.\(name)"
+      func find(_ view: NSView) -> NSView? {
+        if view.accessibilityIdentifier() == id {
+          return view
+        }
+        return view.subviews.lazy.compactMap(find).first
+      }
+      guard let row = NSApp.windows.lazy.compactMap({ $0.contentView.flatMap(find) }).first else { return false }
+      let pressed = row.accessibilityPerformPress()
+      try? await Task.sleep(for: .milliseconds(200))
+      return pressed
     case .answer(let name):
       return await answer(name)
     case .waitMs(let ms):
@@ -152,6 +164,12 @@ enum EditSteps {
     case .capture:
       await UICapture.captureNow()
       return true
+    case .captureTo(let prefix):
+      await UICapture.captureNow(to: (prefix as NSString).expandingTildeInPath)
+      return true
+    case .activate:
+      NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+      return true
     case .toggleFullFile:
       DiffOptions.fullFile.toggle()
       return true
@@ -164,6 +182,30 @@ enum EditSteps {
     case .doubleClickLine(let line):
       guard let pane, pane.doubleClick(line: line) else { return false }
       return await editor() != nil
+    case .selectText(let spec), .doubleClickText(let spec), .tripleClickText(let spec):
+      let points = spec.split(separator: "-").map { part in
+        part.split(separator: ":").compactMap { Int($0) }
+      }
+      guard
+        let from = points.first, from.count == 2,
+        let pane,
+        pane.textGesture(
+          from: (from[0], from[1]),
+          to: points.count > 1 && points[1].count == 2 ? (points[1][0], points[1][1]) : nil,
+          clicks: step == .doubleClickText(spec) ? 2 : step == .tripleClickText(spec) ? 3 : 1
+        )
+      else { return false }
+      DiffTableView.board = NSPasteboard.withUniqueName()
+      try? await Task.sleep(for: .milliseconds(300))
+      return true
+    case .selectCommit(let id):
+      guard let model else { return false }
+      model.selectCommit(id)
+      try? await Task.sleep(for: .milliseconds(500))
+      return true
+    case .copySelection:
+      guard let responder = NSApp.windows.first(where: { $0 is MainWindow })?.firstResponder else { return false }
+      return NSApp.sendAction(#selector(NSText.copy(_:)), to: responder, from: nil)
     case .toggleEdit:
       (NSApp.delegate as? AppDelegate)?.toggleEdit(nil)
       await settled()

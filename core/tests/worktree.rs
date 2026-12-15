@@ -154,3 +154,144 @@ fn checks_a_symlink_out_as_a_small_regular_file() {
     assert!(meta.file_type().is_file());
     assert_eq!(std::fs::read_to_string(&link).unwrap(), "/etc/hosts");
 }
+
+#[test]
+fn marks_branches_checked_out_in_other_worktrees() {
+    let (repo, _) = seeded();
+    let outside = tempfile::tempdir().unwrap();
+    let path = outside.path().join("feat-tree");
+    git(repo.path(), &["worktree", "add", "-q", &text(&path), "-b", "feat"]);
+    git(repo.path(), &["branch", "free"]);
+
+    let main = open(repo.path()).branches().unwrap();
+    let feat = main.iter().find(|b| b.name == "feat").unwrap();
+    assert_eq!(
+        feat.worktree.as_deref().map(|p| Path::new(p).canonicalize().unwrap()),
+        Some(path.canonicalize().unwrap())
+    );
+    assert!(main.iter().find(|b| b.name == "main").unwrap().worktree.is_none());
+    assert!(main.iter().find(|b| b.name == "free").unwrap().worktree.is_none());
+
+    let linked = open(&path).branches().unwrap();
+    assert!(linked.iter().find(|b| b.name == "feat").unwrap().worktree.is_none());
+    let main_entry = linked.iter().find(|b| b.name == "main").unwrap();
+    assert_eq!(
+        main_entry.worktree.as_deref().map(|p| Path::new(p).canonicalize().unwrap()),
+        Some(repo.path().canonicalize().unwrap())
+    );
+}
+
+#[test]
+fn hides_linked_worktrees_inside_the_repository_from_changes() {
+    let (repo, _) = seeded();
+    git(repo.path(), &["worktree", "add", "-q", ".worktrees/one", "-b", "one"]);
+    git(repo.path(), &["worktree", "add", "-q", ".worktrees/two", "-b", "two"]);
+    write(repo.path(), "fresh.txt", "new\n");
+    write(repo.path(), "notes/todo.txt", "x\n");
+
+    let paths: Vec<String> = open(repo.path())
+        .working_changes()
+        .unwrap()
+        .into_iter()
+        .map(|c| c.path)
+        .collect();
+    assert_eq!(paths, vec!["fresh.txt".to_string(), "notes/todo.txt".to_string()]);
+}
+
+#[test]
+fn keeps_an_embedded_repository_that_is_not_a_linked_worktree() {
+    let (repo, _) = seeded();
+    git(repo.path(), &["worktree", "add", "-q", ".worktrees/one", "-b", "one"]);
+    init_at(&repo.path().join("vendor/lib"));
+    write(&repo.path().join("vendor/lib"), "l.txt", "l\n");
+    commit_all(&repo.path().join("vendor/lib"), "lib");
+
+    let paths: Vec<String> = open(repo.path())
+        .working_changes()
+        .unwrap()
+        .into_iter()
+        .map(|c| c.path)
+        .collect();
+    assert_eq!(paths, vec!["vendor/lib".to_string()]);
+}
+
+#[test]
+fn bare_main_entry_does_not_claim_its_head_branch() {
+    let (origin, _) = seeded();
+    let root = tempfile::tempdir().unwrap();
+    let bare = root.path().join(".bare");
+    git(root.path(), &["clone", "-q", "--bare", &text(origin.path()), &text(&bare)]);
+    git(&bare, &["worktree", "add", "-q", &text(&root.path().join("main")), "main"]);
+    git(&bare, &["worktree", "add", "-q", &text(&root.path().join("feat")), "-b", "feat"]);
+
+    let canon = |p: &Path| p.canonicalize().unwrap();
+    let list = open(&root.path().join("feat")).branches().unwrap();
+    let main = list.iter().find(|b| b.name == "main" && !b.is_remote).unwrap();
+    assert_eq!(
+        main.worktree.as_deref().map(|p| canon(Path::new(p))),
+        Some(canon(&root.path().join("main")))
+    );
+    assert!(list.iter().find(|b| b.name == "feat").unwrap().is_current);
+
+    let from_main = open(&root.path().join("main")).branches().unwrap();
+    let feat = from_main.iter().find(|b| b.name == "feat").unwrap();
+    assert_eq!(
+        feat.worktree.as_deref().map(|p| canon(Path::new(p))),
+        Some(canon(&root.path().join("feat")))
+    );
+    assert!(from_main.iter().all(|b| b
+        .worktree
+        .as_deref()
+        .map_or(true, |p| !p.ends_with(".bare"))));
+}
+
+#[test]
+fn a_detached_head_in_a_rebase_still_marks_its_branch() {
+    let (repo, _) = seeded();
+    let outside = tempfile::tempdir().unwrap();
+    let path = outside.path().join("busy");
+    git(repo.path(), &["worktree", "add", "-q", &text(&path), "-b", "busy"]);
+    git(&path, &["checkout", "-q", "--detach"]);
+    let admin = git(&path, &["rev-parse", "--absolute-git-dir"]);
+    write(Path::new(&admin), "rebase-merge/head-name", "refs/heads/busy\n");
+
+    let list = open(repo.path()).branches().unwrap();
+    let busy = list.iter().find(|b| b.name == "busy").unwrap();
+    assert_eq!(
+        busy.worktree.as_deref().map(|p| Path::new(p).canonicalize().unwrap()),
+        Some(path.canonicalize().unwrap())
+    );
+}
+
+#[test]
+fn a_locked_worktree_on_a_missing_volume_still_marks_its_branch() {
+    let (repo, _) = seeded();
+    let outside = tempfile::tempdir().unwrap();
+    let path = outside.path().join("away");
+    git(repo.path(), &["worktree", "add", "-q", &text(&path), "-b", "away"]);
+    git(repo.path(), &["worktree", "lock", &text(&path)]);
+    std::fs::remove_dir_all(&path).unwrap();
+
+    let list = open(repo.path()).branches().unwrap();
+    assert!(list.iter().find(|b| b.name == "away").unwrap().worktree.is_some());
+}
+
+#[test]
+fn a_bisect_started_from_a_detached_head_does_not_claim_a_branch() {
+    let (repo, sha) = seeded();
+    let outside = tempfile::tempdir().unwrap();
+    let path = outside.path().join("bisecting");
+    git(repo.path(), &["worktree", "add", "-q", &text(&path), "-b", "bisecting"]);
+    git(&path, &["checkout", "-q", "--detach"]);
+    let admin = git(&path, &["rev-parse", "--absolute-git-dir"]);
+    write(Path::new(&admin), "BISECT_START", &format!("{sha}\n"));
+
+    let worktrees = open(repo.path()).worktrees().unwrap();
+    let entry = worktrees.iter().find(|w| w.path.ends_with("bisecting")).unwrap();
+    assert_eq!(entry.branch, None);
+
+    write(Path::new(&admin), "BISECT_START", "bisecting\n");
+    let worktrees = open(repo.path()).worktrees().unwrap();
+    let entry = worktrees.iter().find(|w| w.path.ends_with("bisecting")).unwrap();
+    assert_eq!(entry.branch.as_deref(), Some("bisecting"));
+}

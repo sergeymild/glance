@@ -47,7 +47,9 @@ open -g -n .build/xcode/Build/Products/Release/Glance.app --args \
 
 Such an instance keeps its settings and `glance.log` in the support dir. Do not test on the installed app or your own settings, and do not run checkout, fetch, pull or push in repositories you care about.
 
-Edit mode on the Changes tab (Edit button, ⌘E or a double-click on a diff line) opens the whole file in an editor and writes the working file on disk; it never stages the change or makes a commit. `./script/test-edit.sh` drives editing through launch steps (`--edit-line`, `--double-click-line`, `--type`, `--escape`, `--save`, …) that run in the order given. When any such step is present, `--checkout <branch>` becomes one of the steps at its place in that order; without them it checks the branch out at startup.
+Edit mode on the Changes tab (Edit button, ⌘E or an Option-double-click on a diff line) opens the whole file in an editor and writes the working file on disk; it never stages the change or makes a commit. `./script/test-edit.sh` drives editing through launch steps (`--edit-line`, `--double-click-line` (an Option-double-click), `--type`, `--escape`, `--save`, …) that run in the order given. When any such step is present, `--checkout <branch>` becomes one of the steps at its place in that order; without them it checks the branch out at startup.
+
+Text selection and the diff layout are covered by `./script/test-diff.sh`: dragging or double-clicking in the diff and copying (`--select-text <line>:<col>[-<line>:<col>]`, `--double-click-text <line>:<col>`, `--copy-selection`), resizing the window, and keeping the selected file or commit when the list refreshes. A drag across lines copies the line text without the gutter numbers and the `+`/`-` markers; a double-click selects a word and a triple-click the line. Options: `--no-build` and `--shots <dir>`.
 
 ## Review tests
 

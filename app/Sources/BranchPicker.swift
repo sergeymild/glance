@@ -357,10 +357,19 @@ private final class BranchRowCell: NSView {
     name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     name.translatesAutoresizingMaskIntoConstraints = false
 
+    let tree = NSImageView()
+    tree.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)?
+      .withSymbolConfiguration(.init(pointSize: 11, weight: .regular))
+    tree.contentTintColor = Theme.muted
+    tree.isHidden = branch.worktree == nil
+    tree.setContentCompressionResistancePriority(.required, for: .horizontal)
+    tree.translatesAutoresizingMaskIntoConstraints = false
+
     let counts = NSTextField(labelWithString: Self.counts(branch))
     counts.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
     counts.textColor = Theme.muted
-    counts.setContentCompressionResistancePriority(.required, for: .horizontal)
+    counts.lineBreakMode = .byTruncatingTail
+    counts.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
     counts.translatesAutoresizingMaskIntoConstraints = false
 
     let age = NSTextField(labelWithString: Self.age(branch))
@@ -369,7 +378,7 @@ private final class BranchRowCell: NSView {
     age.alignment = .right
     age.translatesAutoresizingMaskIntoConstraints = false
 
-    for subview in [check, icon, name, counts, age] {
+    for subview in [check, icon, name, tree, counts, age] {
       addSubview(subview)
     }
     NSLayoutConstraint.activate([
@@ -381,7 +390,11 @@ private final class BranchRowCell: NSView {
       icon.centerYAnchor.constraint(equalTo: centerYAnchor),
       name.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
       name.centerYAnchor.constraint(equalTo: centerYAnchor),
-      counts.leadingAnchor.constraint(greaterThanOrEqualTo: name.trailingAnchor, constant: 8),
+      tree.leadingAnchor.constraint(greaterThanOrEqualTo: name.trailingAnchor, constant: 8),
+      tree.trailingAnchor.constraint(equalTo: counts.leadingAnchor, constant: branch.worktree == nil ? 0 : -4),
+      tree.widthAnchor.constraint(equalToConstant: branch.worktree == nil ? 0 : 13),
+      tree.centerYAnchor.constraint(equalTo: centerYAnchor),
+      counts.widthAnchor.constraint(lessThanOrEqualToConstant: 150),
       counts.centerYAnchor.constraint(equalTo: centerYAnchor),
       counts.trailingAnchor.constraint(equalTo: age.leadingAnchor, constant: -14),
       age.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
@@ -392,6 +405,8 @@ private final class BranchRowCell: NSView {
     setAccessibilityElement(true)
     setAccessibilityRole(.button)
     setAccessibilityLabel(branch.name)
+    setAccessibilityValue(branch.worktree ?? "")
+    toolTip = branch.worktree.map { "Checked out in \(RepositoryList.shorten($0))" }
     setAccessibilityIdentifier("branches.row")
     setAccessibilitySelected(branch.isCurrent)
   }
@@ -436,13 +451,15 @@ private final class BranchRowCell: NSView {
   }
 
   private static func counts(_ branch: BranchInfo) -> String {
-    guard branch.upstream != nil else { return "" }
     var parts: [String] = []
-    if branch.ahead > 0 {
+    if branch.upstream != nil, branch.ahead > 0 {
       parts.append("↑ \(format(branch.ahead, capped: branch.countsCapped))")
     }
-    if branch.behind > 0 {
+    if branch.upstream != nil, branch.behind > 0 {
       parts.append("↓ \(format(branch.behind, capped: branch.countsCapped))")
+    }
+    if let worktree = branch.worktree {
+      parts.append((worktree as NSString).lastPathComponent)
     }
     return parts.joined(separator: " ")
   }

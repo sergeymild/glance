@@ -3,6 +3,11 @@ import Foundation
 enum EditStep: Equatable {
   case editLine(Int)
   case doubleClickLine(Int)
+  case selectText(String)
+  case selectCommit(String)
+  case doubleClickText(String)
+  case tripleClickText(String)
+  case copySelection
   case toggleEdit
   case find(String)
   case findNext
@@ -26,12 +31,15 @@ enum EditStep: Equatable {
   case checkout(String)
   case switchTab(String)
   case setFilter(String)
+  case pressFilter(String)
   case answer(String)
   case waitMs(Int)
   case waitFile(String)
   case externalWrite(String)
   case externalDelete(String)
   case capture
+  case captureTo(String)
+  case activate
   case toggleFullFile
   case openInEditor
   case openRepo(String)
@@ -75,6 +83,11 @@ enum EditStep: Equatable {
     switch self {
     case .editLine: "edit-line"
     case .doubleClickLine: "double-click-line"
+    case .selectText: "select-text"
+    case .selectCommit: "select-commit"
+    case .doubleClickText: "double-click-text"
+    case .tripleClickText: "triple-click-text"
+    case .copySelection: "copy-selection"
     case .toggleEdit: "toggle-edit"
     case .find: "find"
     case .findNext: "find-next"
@@ -98,12 +111,15 @@ enum EditStep: Equatable {
     case .checkout: "checkout"
     case .switchTab: "switch-tab"
     case .setFilter: "set-filter"
+    case .pressFilter: "press-filter"
     case .answer: "answer"
     case .waitMs: "wait-ms"
     case .waitFile: "wait-file"
     case .externalWrite: "external-write"
     case .externalDelete: "external-delete"
     case .capture: "capture"
+    case .captureTo: "capture-to"
+    case .activate: "activate"
     case .toggleFullFile: "toggle-full-file"
     case .openInEditor: "open-in-editor"
     case .openRepo: "open-repo"
@@ -151,7 +167,7 @@ enum EditStep: Equatable {
     case .reviewReply(let index, let text), .reviewSetText(let index, let text): "\(index) \(text)"
     case .reviewComment(let spec, let text): "\(spec) \(text)"
     case .type(let text): text
-    case .switchFile(let value), .find(let value), .select(let value), .selectLines(let value), .openRepo(let value), .reviewSelect(let value), .reviewRunAgent(let value, _), .reviewGutter(let value), .reviewType(let value), .reviewPress(let value), .reviewBranch(let value), .reviewAccount(let value), .reviewAddAccountFolder(let value), .reviewRemoveAccountFolder(let value), .reviewSubmit(let value), .waitFile(let value), .reviewSummary(let value), .checkout(let value), .switchTab(let value), .setFilter(let value), .answer(let value), .externalWrite(let value), .externalDelete(let value): value
+    case .switchFile(let value), .selectText(let value), .selectCommit(let value), .doubleClickText(let value), .tripleClickText(let value), .find(let value), .select(let value), .selectLines(let value), .openRepo(let value), .reviewSelect(let value), .reviewRunAgent(let value, _), .reviewGutter(let value), .reviewType(let value), .reviewPress(let value), .reviewBranch(let value), .reviewAccount(let value), .reviewAddAccountFolder(let value), .reviewRemoveAccountFolder(let value), .reviewSubmit(let value), .waitFile(let value), .reviewSummary(let value), .checkout(let value), .switchTab(let value), .setFilter(let value), .pressFilter(let value), .captureTo(let value), .answer(let value), .externalWrite(let value), .externalDelete(let value): value
     default: ""
     }
   }
@@ -310,6 +326,30 @@ struct LaunchArgs {
           return result
         }
         result.steps.append(args[i] == "--edit-line" ? .editLine(line) : .doubleClickLine(line))
+      case "--select-text", "--double-click-text", "--triple-click-text":
+        guard let value else {
+          result.parseError = "\(args[i]) needs <line>:<col>[-<line>:<col>]"
+          return result
+        }
+        switch args[i] {
+        case "--select-text": result.steps.append(.selectText(value))
+        case "--double-click-text": result.steps.append(.doubleClickText(value))
+        default: result.steps.append(.tripleClickText(value))
+        }
+        i += 2
+        continue
+      case "--select-commit":
+        guard let value else {
+          result.parseError = "--select-commit needs a commit id"
+          return result
+        }
+        result.steps.append(.selectCommit(value))
+        i += 2
+        continue
+      case "--copy-selection":
+        result.steps.append(.copySelection)
+        i += 1
+        continue
       case "--type-gap-ms":
         guard let ms = value.flatMap({ Int($0) }), ms >= 0 else {
           result.parseError = "--type-gap-ms needs a number"
@@ -450,7 +490,7 @@ struct LaunchArgs {
         result.steps.append(.capture)
         i += 1
         continue
-      case "--switch-tab", "--set-filter", "--answer", "--find", "--select", "--select-lines", "--review-select":
+      case "--switch-tab", "--set-filter", "--press-filter", "--capture-to", "--answer", "--find", "--select", "--select-lines", "--review-select":
         guard let value else {
           result.parseError = "\(args[i]) needs a value"
           return result
@@ -458,6 +498,8 @@ struct LaunchArgs {
         switch args[i] {
         case "--switch-tab": result.steps.append(.switchTab(value))
         case "--set-filter": result.steps.append(.setFilter(value))
+        case "--press-filter": result.steps.append(.pressFilter(value))
+        case "--capture-to": result.steps.append(.captureTo(value))
         case "--find": result.steps.append(.find(value))
         case "--select": result.steps.append(.select(value))
         case "--select-lines": result.steps.append(.selectLines(value))
@@ -489,6 +531,10 @@ struct LaunchArgs {
         continue
       case "--save":
         result.steps.append(.save)
+        i += 1
+        continue
+      case "--activate":
+        result.steps.append(.activate)
         i += 1
         continue
       case "--toggle-full-file":

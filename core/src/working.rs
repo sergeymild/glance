@@ -188,7 +188,13 @@ impl Repo {
     }
 
     pub fn working_changes(&self) -> Result<Vec<WorkingChange>, CoreError> {
-        status(&workdir_of(self)?, true)
+        let workdir = workdir_of(self)?;
+        let mut changes = status(&workdir, true)?;
+        let linked = self.linked_inside(&workdir);
+        if !linked.is_empty() {
+            changes.retain(|c| c.status != WorkingStatus::Untracked || !linked.contains(&c.path));
+        }
+        Ok(changes)
     }
 
     pub fn working_diff(&self, path: String) -> Result<FileDiff, CoreError> {

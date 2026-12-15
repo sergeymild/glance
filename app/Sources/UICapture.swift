@@ -32,16 +32,23 @@ enum UICapture {
     }
   }
 
-  static func captureNow() async {
+  static func captureNow(to prefix: String? = nil) async {
     await Task.yield()
     let args = LaunchArgs.current
     let windows = NSApp.windows.filter { $0.isVisible }
     guard let main = windows.first(where: { $0.canBecomeMain }) else { return }
     let popovers = windows.filter { $0 !== main && !$0.canBecomeMain && $0.className.contains("Popover") }
-    if let path = args.snapshot {
+    let snapshotPath = prefix.map { "\($0).png" } ?? args.snapshot
+    let axPath = prefix.map { "\($0).ax.txt" } ?? args.dumpAx
+    for popover in popovers {
+      let f = popover.frame
+      let c = popover.contentView?.frame ?? .zero
+      report("popover-frame=\(f.minX),\(f.minY) \(f.width)x\(f.height) content=\(c.minX),\(c.minY) \(c.width)x\(c.height)")
+    }
+    if let path = snapshotPath {
       snapshot(main, popovers: popovers, to: path)
     }
-    if let path = args.dumpAx {
+    if let path = axPath {
       var warm: [String] = []
       dump(main, depth: 0, into: &warm)
       try? await Task.sleep(for: .seconds(1))
@@ -153,7 +160,9 @@ enum UICapture {
     let f = (value("accessibilityFrame") as? NSValue)?.rectValue ?? .zero
     let frame = "\(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))x\(Int(f.height))"
     let enabled = value("isAccessibilityEnabled") as? Bool ?? true
-    let current = (value("accessibilityValue") as? String).map { " value=\($0.replacingOccurrences(of: "\n", with: "\\n"))" } ?? ""
+    let raw = value("accessibilityValue")
+    let text = (raw as? String) ?? (raw as? NSNumber)?.stringValue
+    let current = text.map { " value=\($0.replacingOccurrences(of: "\n", with: "\\n"))" } ?? ""
     let help = (value("accessibilityHelp") as? String).flatMap { $0.isEmpty ? nil : " help=\($0)" } ?? ""
     let selected = (object as? NSTableView).map { " selectedRow=\($0.selectedRow)" } ?? ""
     let indent = String(repeating: "  ", count: depth)

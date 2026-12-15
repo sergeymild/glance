@@ -369,6 +369,8 @@ final class HistoryDetail: NSViewController, NSSplitViewDelegate, NSPopoverDeleg
 
   private func syncFilterContent() {
     guard let detail = model.detail else { return }
-    filterController?.update(counts: StatusFilter.counts(detail.files), filter: model.historyFilter)
+    let counts = StatusFilter.counts(detail.files)
+    let filter = model.historyFilter
+    filterController?.update(counts: counts, filter: filter)
   }
 }

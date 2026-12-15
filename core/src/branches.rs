@@ -170,6 +170,30 @@ fn head_state(repo: &gix::Repository) -> (Option<String>, Option<ObjectId>, bool
     (branch, id, detached, unborn)
 }
 
+fn branch_exists(common: &Path, name: &str) -> bool {
+    if common.join("refs/heads").join(name).is_file() {
+        return true;
+    }
+    let target = format!(" refs/heads/{name}");
+    std::fs::read_to_string(common.join("packed-refs"))
+        .map(|text| text.lines().any(|line| line.ends_with(&target)))
+        .unwrap_or(false)
+}
+
+fn rebasing_branch(dir: &Path, common: &Path) -> Option<String> {
+    for name in ["rebase-merge", "rebase-apply"] {
+        if let Ok(text) = std::fs::read_to_string(dir.join(name).join("head-name")) {
+            let full = text.trim();
+            if let Some(branch) = full.strip_prefix("refs/heads/") {
+                return Some(branch.to_string());
+            }
+        }
+    }
+    let start = std::fs::read_to_string(dir.join("BISECT_START")).ok()?;
+    let start = start.trim();
+    (!start.is_empty() && branch_exists(common, start)).then(|| start.to_string())
+}
+
 fn worktree_entry(
     repo: &gix::Repository,
     path: PathBuf,
@@ -178,11 +202,14 @@ fn worktree_entry(
     current: &Path,
 ) -> WorktreeInfo {
     let is_prunable = !path.exists();
-    let (branch, id, _, _) = if is_prunable {
+    let (mut branch, id, _, _) = if is_prunable {
         (None, None, false, false)
     } else {
         head_state(repo)
     };
+    if branch.is_none() && !is_prunable {
+        branch = rebasing_branch(repo.git_dir(), repo.common_dir());
+    }
     WorktreeInfo {
         is_current: canon(&path) == current,
         path: path.to_string_lossy().into_owned(),
@@ -223,6 +250,84 @@ impl Repo {
             })
             .unwrap_or_else(|_| self.local())
     }
+
+    fn other_worktrees(&self) -> Vec<WorktreeInfo> {
+        let common = PathBuf::from(self.common_dir());
+        if !common.join("worktrees").is_dir() {
+            return Vec::new();
+        }
+        self.listed()
+            .map(|(list, bare)| {
+                list.into_iter()
+                    .filter(|w| !w.is_current)
+                    .filter(|w| !(bare && w.is_main))
+                    .filter(|w| !w.is_prunable || w.is_locked)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn listed(&self) -> Result<(Vec<WorktreeInfo>, bool), CoreError> {
+        let common = canon(&PathBuf::from(self.common_dir()));
+        let current = self
+            .inner
+            .work_dir()
+            .map(canon)
+            .unwrap_or_else(|| canon(self.inner.path()));
+        let main_path = if common.file_name().is_some_and(|n| n == ".git") {
+            common.parent().map(Path::to_path_buf).unwrap_or(common.clone())
+        } else {
+            common.clone()
+        };
+        let main_repo = self.local().main_repo().map_err(err)?;
+        let bare = main_repo.is_bare();
+        let mut list = vec![worktree_entry(&main_repo, main_path, true, false, &current)];
+        let mut ids: Vec<String> = std::fs::read_dir(common.join("worktrees"))
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| e.path().is_dir())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        ids.sort();
+        for id in ids {
+            let dir = common.join("worktrees").join(&id);
+            let Ok(gitdir) = std::fs::read_to_string(dir.join("gitdir")) else {
+                continue;
+            };
+            let gitdir = normalize(&dir.join(gitdir.trim()));
+            let path = gitdir.parent().map(Path::to_path_buf).unwrap_or(gitdir);
+            let (mut branch, sha) = linked_head(&common, &id);
+            if branch.is_none() && path.exists() {
+                branch = rebasing_branch(&dir, &common);
+            }
+            let is_prunable = !path.exists();
+            list.push(WorktreeInfo {
+                is_current: canon(&path) == current,
+                path: path.to_string_lossy().into_owned(),
+                branch,
+                head_sha: sha,
+                is_main: false,
+                is_locked: dir.join("locked").exists(),
+                is_prunable,
+            });
+        }
+        Ok((list, bare))
+    }
+
+    pub(crate) fn linked_inside(&self, workdir: &Path) -> Vec<String> {
+        let root = canon(workdir);
+        self.other_worktrees()
+            .iter()
+            .filter(|w| !w.is_main)
+            .filter_map(|w| {
+                let path = canon(Path::new(&w.path));
+                let inner = path.strip_prefix(&root).ok()?;
+                Some(inner.to_string_lossy().into_owned())
+            })
+            .collect()
+    }
 }
 
 #[uniffi::export]
@@ -230,6 +335,7 @@ impl Repo {
     pub fn branches(&self) -> Result<Vec<BranchInfo>, CoreError> {
         let repo = self.fresh();
         let current = head_state(&repo).0;
+        let elsewhere = self.other_worktrees();
         let platform = repo.references().map_err(err)?;
         let mut local = Vec::new();
         for reference in platform.local_branches().map_err(err)?.flatten() {
@@ -244,6 +350,10 @@ impl Repo {
                 .and_then(|u| resolve(&repo, &u.full))
                 .map(|up| ahead_behind(&repo, tip, up))
                 .unwrap_or((0, 0, false));
+            let worktree = elsewhere
+                .iter()
+                .find(|w| w.branch.as_deref() == Some(name.as_str()))
+                .map(|w| w.path.clone());
             local.push(BranchInfo {
                 is_current: current.as_deref() == Some(name.as_str()),
                 upstream: upstream.map(|u| u.short),
@@ -251,6 +361,7 @@ impl Repo {
                 name,
                 full_name,
                 is_remote: false,
+                worktree,
                 ahead,
                 behind,
                 counts_capped,
@@ -278,6 +389,7 @@ impl Repo {
                 full_name,
                 is_remote: true,
                 is_current: false,
+                worktree: None,
                 upstream: None,
                 ahead: 0,
                 behind: 0,
@@ -291,48 +403,7 @@ impl Repo {
     }
 
     pub fn worktrees(&self) -> Result<Vec<WorktreeInfo>, CoreError> {
-        let common = canon(&PathBuf::from(self.common_dir()));
-        let current = self
-            .inner
-            .work_dir()
-            .map(canon)
-            .unwrap_or_else(|| canon(self.inner.path()));
-        let main_path = if common.file_name().is_some_and(|n| n == ".git") {
-            common.parent().map(Path::to_path_buf).unwrap_or(common.clone())
-        } else {
-            common.clone()
-        };
-        let main_repo = self.local().main_repo().map_err(err)?;
-        let mut list = vec![worktree_entry(&main_repo, main_path, true, false, &current)];
-        let mut ids: Vec<String> = std::fs::read_dir(common.join("worktrees"))
-            .map(|rd| {
-                rd.flatten()
-                    .filter(|e| e.path().is_dir())
-                    .map(|e| e.file_name().to_string_lossy().into_owned())
-                    .collect()
-            })
-            .unwrap_or_default();
-        ids.sort();
-        for id in ids {
-            let dir = common.join("worktrees").join(&id);
-            let Ok(gitdir) = std::fs::read_to_string(dir.join("gitdir")) else {
-                continue;
-            };
-            let gitdir = normalize(&dir.join(gitdir.trim()));
-            let path = gitdir.parent().map(Path::to_path_buf).unwrap_or(gitdir);
-            let (branch, sha) = linked_head(&common, &id);
-            let is_prunable = !path.exists();
-            list.push(WorktreeInfo {
-                is_current: canon(&path) == current,
-                path: path.to_string_lossy().into_owned(),
-                branch,
-                head_sha: sha,
-                is_main: false,
-                is_locked: dir.join("locked").exists(),
-                is_prunable,
-            });
-        }
-        Ok(list)
+        self.listed().map(|(list, _)| list)
     }
 
     pub fn sync_state(&self) -> Result<SyncState, CoreError> {
