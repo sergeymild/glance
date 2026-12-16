@@ -14,6 +14,11 @@ The core is written in Rust (gix for reads, the system `git` for checkout, fetch
 
 ![Edit mode, light](docs/screenshots/edit-light.png)
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/live-markdown-dark.gif">
+  <img alt="Live Markdown in a single-file window" src="docs/screenshots/live-markdown.gif">
+</picture>
+
 ## Why
 
 - Fast. Startup, opening a repository and showing its changes are measured and held to budgets (see [Performance budgets](#performance-budgets)). Large repositories with thousands of changed files stay responsive.
@@ -36,7 +41,7 @@ The core is written in Rust (gix for reads, the system `git` for checkout, fetch
 - Repository picker with import from GitHub Desktop.
 - Review tab (⌘3): review a pull request or merge request, with optional AI review (see [Review](#review)).
 - `glance://` links to open a repository from other tools.
-- Quick edit: open a single file in its own small window, from the command line (see [Opening a single file](#opening-a-single-file)).
+- Quick edit: open a single file in its own small window, from the command line (see [Opening a single file](#opening-a-single-file)). Markdown files open as live Markdown, styled in place while you type.
 
 ## Glance vs GitHub Desktop
 
@@ -167,6 +172,13 @@ ln -s /Applications/Glance.app/Contents/Resources/glance ~/.local/bin/glance
 ```
 
 `:N` jumps to line N. If a file really is named `name:12`, it is opened as is. `--` ends the options. Several files open one window each. `glance` with no files brings Glance to the front. Exit codes: 0 on success, 1 when the folder of a new file does not exist, 2 for a folder, 64 for an unknown option. `glance --help` lists the environment variables.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/live-markdown-dark.gif">
+  <img alt="Live Markdown in a quick edit window: markers appear on the caret line, a list continues on Enter, a checkbox is ticked, the source view toggles with Shift-Command-M" src="docs/screenshots/live-markdown.gif">
+</picture>
+
+A .md file is edited as it looks: headings, emphasis, lists, tasks, quotes, code blocks and tables are styled in the text itself, and the Markdown markers show only on the line the caret is on. Enter continues a list, Tab and Shift-Tab indent items, a click ticks a checkbox and Command-click opens a link. Shift-Command-M switches to the raw source and back. The file stays plain Markdown on disk.
 
 The editor is the same as Edit mode (find, undo, comment toggle, byte-exact saves), plus:
 
