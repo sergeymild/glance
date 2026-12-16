@@ -209,6 +209,37 @@ enum EditSteps {
     case .toggleFullFile:
       DiffOptions.fullFile.toggle()
       return true
+    case .nextChange, .prevChange:
+      let down = step == .nextChange
+      let action = down ? #selector(AppDelegate.nextChange) : #selector(AppDelegate.prevChange)
+      let enabled = menuItem(action, in: NSApp.mainMenu).map { ($0.target as? AppDelegate)?.validateMenuItem($0) == true } ?? false
+      report("diff-nav-key dir=\(down ? "next" : "prev") menu=\(enabled ? 1 : 0)")
+      guard press(down ? "\u{F701}" : "\u{F700}", [.command, .option, .numericPad, .function]) else { return false }
+      try? await Task.sleep(for: .milliseconds(150))
+      report("diff-nav \(navSummary())")
+      return true
+    case .pressNextChange, .pressPrevChange:
+      guard let header = DiffPaneController.active?.header else { return false }
+      let button = step == .pressNextChange ? header.nextChange : header.prevChange
+      report("diff-nav-press button=\(step == .pressNextChange ? "next" : "prev") enabled=\(button.isEnabled ? 1 : 0)")
+      button.performClick(nil)
+      try? await Task.sleep(for: .milliseconds(150))
+      report("diff-nav \(navSummary())")
+      return true
+    case .checkNav:
+      report("diff-nav \(navSummary())")
+      return true
+    case .focusDiff:
+      guard let pane = DiffPaneController.active, let window = pane.view.window else { return false }
+      return window.makeFirstResponder(pane.table.table)
+    case .scrollDiff(let points):
+      guard let table = DiffPaneController.active?.table else { return false }
+      let clip = table.contentView
+      let proposed = NSRect(origin: NSPoint(x: clip.bounds.minX, y: clip.bounds.minY + CGFloat(points)), size: clip.bounds.size)
+      clip.scroll(to: clip.constrainBoundsRect(proposed).origin)
+      table.reflectScrolledClipView(clip)
+      try? await Task.sleep(for: .milliseconds(150))
+      return true
     case .openInEditor:
       (NSApp.delegate as? AppDelegate)?.openInEditor(nil)
       return true
@@ -618,6 +649,27 @@ enum EditSteps {
     return String(format: "%.1f", Double(info.phys_footprint) / 1_048_576)
   }
 
+  private static func navSummary() -> String {
+    guard let pane = DiffPaneController.active else { return "pane=none" }
+    let header = pane.header
+    let delegate = NSApp.delegate as? AppDelegate
+    func menu(_ action: Selector) -> Int {
+      guard let item = menuItem(action, in: NSApp.mainMenu), delegate?.validateMenuItem(item) == true else { return 0 }
+      return 1
+    }
+    let shown = header.nextChange.isHidden ? 0 : 1
+    return [
+      "shown=\(shown)",
+      "counter=\"\(header.navText)\"",
+      "up=\(header.prevChange.isEnabled ? 1 : 0)",
+      "down=\(header.nextChange.isEnabled ? 1 : 0)",
+      "menuUp=\(menu(#selector(AppDelegate.prevChange)))",
+      "menuDown=\(menu(#selector(AppDelegate.nextChange)))",
+      "flash=\(pane.table.table.subviews.filter { $0 is DiffFlashView }.count)",
+      pane.table.nav.describe()
+    ].joined(separator: " ")
+  }
+
   private static func press(_ key: String, _ flags: NSEvent.ModifierFlags) -> Bool {
     guard
       let window = QuickEdit.target?.window ?? pane?.view.window,
@@ -631,7 +683,7 @@ enum EditSteps {
         characters: key,
         charactersIgnoringModifiers: key,
         isARepeat: false,
-        keyCode: ["f": 3, "/": 44][key.lowercased()] ?? 5
+        keyCode: ["f": 3, "/": 44, "\u{F701}": 125, "\u{F700}": 126][key.lowercased()] ?? 5
       )
     else { return false }
     KeyWindow.pin(window)

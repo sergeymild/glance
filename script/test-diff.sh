@@ -450,6 +450,190 @@ expect_log "dump-ax=" 40 && expect_ax "$tmp/ax-history.txt" "AXStaticText id= .*
 check "History: a commit deeper than the first page stays selected when new commits appear" "$ok"
 stop
 
+nav_dir="navigation/with/a/rather/long/folder/path/for/header"
+nav_file="$nav_dir/nav.txt"
+
+make_nav_repo() {
+  local dir="$1"
+  init_repo "$dir"
+  mkdir -p "$dir/$nav_dir"
+  seq 1 400 | sed 's/^/base /' > "$dir/$nav_file"
+  printf 'x\n' > "$dir/plain.txt"
+  printf 'old\n' > "$dir/moved.txt"
+  git -C "$dir" add -A
+  git -C "$dir" commit -q -m init
+  awk '
+    { print }
+    NR == 30 || NR == 110 || NR == 160 { for (i = 1; i <= 60; i++) print "added " NR "-" i }
+    NR == 70 { print "close one a"; print "close one b" }
+    NR == 72 { print "close two a"; print "close two b" }
+  ' "$dir/$nav_file" > "$dir/nav.tmp"
+  mv "$dir/nav.tmp" "$dir/$nav_file"
+}
+
+nav_lines() {
+  grep "glance: diff-nav " "$log" || true
+}
+
+nav_n() {
+  nav_lines | sed -n "$1p"
+}
+
+nav_f() {
+  nav_n "$1" | sed -nE "s/.* $2=(\"[^\"]*\"|[^ ]*).*/\1/p" | tr -d '"'
+}
+
+nav_is() {
+  local n="$1" want="$2" got
+  shift 2
+  got=""
+  while [ "$#" -gt 0 ]; do
+    got="$got $1=$(nav_f "$n" "$1")"
+    shift
+  done
+  [ "${got# }" = "$want" ]
+}
+
+nav_step() {
+  local n="$1" counter="$2" up="$3" down="$4" line="$5" pct
+  nav_is "$n" "counter=$counter up=$up down=$down menuUp=$up menuDown=$down line=$line" counter up down menuUp menuDown line || return 1
+  [ -z "${6:-}" ] && return 0
+  pct="$(nav_f "$n" topPct)"
+  [ -n "$pct" ] && [ "$pct" -ge 30 ] && [ "$pct" -le 36 ]
+}
+
+
+nav_repo="$tmp/nav-repo"
+rm -rf "${nav_repo:?}"
+make_nav_repo "$nav_repo"
+file="$nav_file"
+
+run "$nav_repo" --check-nav --next-change --next-change --next-change --prev-change --next-change
+expect_log "edit-steps-done" 40 || true
+ok=0
+nav_step 1 "1 / 5" 0 1 +31 && nav_step 2 "2 / 5" 0 1 +131 1 && nav_step 3 "5 / 5" 1 0 +285 1 \
+  && nav_step 4 "5 / 5" 1 0 +285 && nav_step 5 "3 / 5" 0 1 +135 1 && nav_step 6 "5 / 5" 1 0 +285 1 && ok=1
+check "change nav: Next and Previous Change keys jump to the next hidden change on the 1/3 line and skip visible ones, arrows and menu disable at the edges" "$ok"
+ok=0
+[ "$(grep -c 'diff-nav-key dir=next menu=0' "$log")" = 1 ] && ok=1
+check "change nav: at the last change the menu item is disabled and the key does nothing" "$ok"
+stop
+
+run "$nav_repo" --focus-diff --check-nav --next-change --prev-change
+expect_log "edit-steps-done" 40 || true
+ok=0
+grep -q "key-event .*responder=DiffTable" "$log" && nav_step 1 "1 / 5" 0 1 +31 && nav_step 2 "2 / 5" 0 1 +131 1 && nav_step 3 "2 / 5" 0 1 +131 && ok=1
+check "change nav: the shortcuts work with the focus in the diff" "$ok"
+stop
+
+run "$nav_repo" --check-nav --press-next-change --press-next-change --press-prev-change --press-prev-change
+expect_log "edit-steps-done" 40 || true
+ok=0
+nav_step 1 "1 / 5" 0 1 +31 && nav_step 2 "2 / 5" 0 1 +131 1 && nav_step 3 "5 / 5" 1 0 +285 1 && nav_step 4 "3 / 5" 0 1 +135 1 \
+  && nav_step 5 "3 / 5" 0 1 +135 && grep -q "diff-nav-press button=prev enabled=0" "$log" && ok=1
+check "change nav: the header arrows do the same, and a disabled arrow does nothing" "$ok"
+stop
+
+run "$nav_repo" --scroll-diff 1700 --check-nav --scroll-diff 100000 --check-nav --scroll-diff -100000 --check-nav
+expect_log "edit-steps-done" 40 || true
+ok=0
+nav_step 1 "4 / 5" 1 1 +175 && nav_step 2 "5 / 5" 1 0 +285 && nav_step 3 "1 / 5" 0 1 +31 && ok=1
+check "change nav: the counter and arrows follow a manual scroll" "$ok"
+stop
+
+run "$nav_repo" --toggle-full-file --wait-ms 800 --check-nav --next-change --next-change --next-change --prev-change --toggle-full-file
+expect_log "edit-steps-done" 40 || true
+ok=0
+nav_step 1 "1 / 5" 0 1 +31 && nav_step 2 "2 / 5" 1 1 +131 1 && nav_step 3 "4 / 5" 1 1 +175 1 && nav_step 4 "5 / 5" 1 0 +285 1 \
+  && nav_step 5 "4 / 5" 1 1 +175 1 && ok=1
+check "change nav: full file mode jumps the same way, a close change that is already visible is skipped" "$ok"
+stop
+
+run "$nav_repo" --toggle-edit --next-change --check-nav
+expect_log "edit-steps-done" 40 || true
+ok=0
+grep -q "diff-nav-key dir=next menu=0" "$log" && ! grep -q "diff-nav-jump" "$log" && nav_n 1 | grep -q "pane=none" && ok=1
+check "change nav: in Edit mode the menu item and the arrows are disabled, so the keys stay with the text view" "$ok"
+stop
+
+git -C "$nav_repo" add -A
+git -C "$nav_repo" commit -q -m nav
+launch --repo "$nav_repo" --tab history --file "$nav_file" --check-nav --next-change --next-change --next-change --prev-change
+expect_log "edit-steps-done" 40 || true
+ok=0
+nav_step 1 "1 / 5" 0 1 +31 && nav_step 2 "2 / 5" 0 1 +131 1 && nav_step 3 "5 / 5" 1 0 +285 1 && nav_step 4 "5 / 5" 1 0 +285 && nav_step 5 "3 / 5" 1 1 +135 1 && ok=1
+check "change nav: the same in the History tab" "$ok"
+stop
+launch --repo "$nav_repo" --tab history --file "$nav_file" --toggle-full-file --wait-ms 800 --check-nav --next-change --next-change --next-change --toggle-full-file
+expect_log "edit-steps-done" 40 || true
+ok=0
+nav_step 1 "1 / 5" 0 1 +31 && nav_step 2 "2 / 5" 1 1 +131 1 && nav_step 3 "4 / 5" 1 1 +175 1 && nav_step 4 "5 / 5" 1 0 +285 1 && ok=1
+check "change nav: full file mode in the History tab" "$ok"
+stop
+git -C "$nav_repo" reset -q --mixed HEAD~1
+
+printf '\0\1\2\3' > "$nav_repo/bin.dat"
+: > "$nav_repo/empty.txt"
+git -C "$nav_repo" mv moved.txt renamed.txt
+for name in nav.txt bin.dat empty.txt renamed.txt; do
+  if [ "$name" = nav.txt ]; then file="$nav_file"; else file="$name"; fi
+  run "$nav_repo" --dump-ax "$tmp/nav-$name.ax.txt"
+  expect_log "dump-ax=" 40 || true
+  seen=0
+  grep -qE "id=diff.nextChange|id=diff.changeCounter" "$tmp/nav-$name.ax.txt" && seen=1
+  ok=0
+  if [ "$name" = nav.txt ]; then
+    [ "$seen" = 1 ] && ok=1
+    check "change nav: a file with changes shows the counter and arrows in the header" "$ok"
+  else
+    [ "$seen" = 0 ] && expect_ax "$tmp/nav-$name.ax.txt" "id=diff.path" && ok=1
+    check "change nav: $name has no changes, so there are no arrows and no counter" "$ok"
+  fi
+  stop
+done
+unset file
+
+file="$nav_file"
+run "$nav_repo" --resize-window -2000 --wait-ms 600 --capture-to "$tmp/nav-narrow"
+expect_log "edit-steps-done" 40 || true
+frame_of() {
+  grep "id=$1 " "$tmp/nav-narrow.ax.txt" | head -1 | sed -E 's/.*frame=(-?[0-9]+),(-?[0-9]+) ([0-9]+)x([0-9]+).*/\1 \3/'
+}
+set -- $(frame_of diff.path) "" ""
+path_x="$1"; path_w="$2"
+set -- $(frame_of diff.changeCounter) "" ""
+counter_x="$1"; counter_w="$2"
+set -- $(frame_of diff.prevChange) "" ""
+prev_x="$1"
+set -- $(frame_of diff.nextChange) "" ""
+next_x="$1"; next_w="$2"
+set -- $(frame_of diff.fullFileToggle) "" ""
+full_x="$1"
+ok=0
+right="${counter_x:-$prev_x}"
+[ -n "$path_x" ] && [ -n "$full_x" ] && [ "$path_w" -ge 80 ] && [ $((path_x + path_w)) -le "$right" ] \
+  && { [ -z "$counter_x" ] || [ $((counter_x + counter_w)) -le "$prev_x" ]; } \
+  && [ $((prev_x + 22)) -le $((next_x + 1)) ] && [ $((next_x + next_w)) -le $((full_x + 1)) ] \
+  && expect_ax "$tmp/nav-narrow.ax.txt" "id=diff.path .*value=.*nav.txt$" && ok=1
+check "change nav: on the narrowest window the window keeps its old minimum width, the counter and stats give way, the path keeps the file name, and nothing runs into the arrows (path $path_x+$path_w counter ${counter_x:-hidden} arrows $prev_x $next_x full $full_x)" "$ok"
+stop
+unset file
+
+for mode in light dark; do
+  file="$nav_file"
+  run "$nav_repo" --appearance "$mode" --next-change --snapshot "$shots/diff-nav-jump-$mode.png" --capture
+  ok=0
+  expect_log "snapshot=" 30 && [ -s "$shots/diff-nav-jump-$mode.png" ] && ! grep -q "edit-step-unsupported" "$log" && ok=1
+  check "screenshot of a diff right after a change jump in $mode (highlight on the change)" "$ok"
+  stop
+  run "$nav_repo" --appearance "$mode" --resize-window -2000 --next-change --wait-ms 1500 --snapshot "$shots/diff-nav-header-narrow-$mode.png" --capture
+  ok=0
+  expect_log "snapshot=" 30 && [ -s "$shots/diff-nav-header-narrow-$mode.png" ] && ! grep -q "edit-step-unsupported" "$log" && ok=1
+  check "screenshot of the header on a narrow window in $mode (highlight faded)" "$ok"
+  stop
+  unset file
+done
+
 echo "front after: $(lsappinfo info -only name "$(lsappinfo front)" | head -1)"
 ok=1
 grep -q -- "--support-dir $tmp" "$front_log" 2>/dev/null && ok=0

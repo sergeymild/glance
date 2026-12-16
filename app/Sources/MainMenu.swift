@@ -107,6 +107,10 @@ enum MainMenu {
     return item
   }
 
+  private static func arrow(_ key: Int) -> String {
+    String(UnicodeScalar(UInt32(key)).map(Character.init) ?? " ")
+  }
+
   private static func viewMenu(_ target: AppDelegate) -> NSMenu {
     let menu = NSMenu(title: "View")
     menu.addItem(item("Changes", #selector(AppDelegate.showChanges), "1", target: target))
@@ -121,6 +125,9 @@ enum MainMenu {
     menu.addItem(.separator())
     menu.addItem(item("Show Full File", #selector(AppDelegate.toggleFullFile), "f", [.command, .option], target: target))
     menu.addItem(item("Show Markdown Source", #selector(AppDelegate.toggleMarkdown), "m", [.command, .shift], target: target))
+    menu.addItem(.separator())
+    menu.addItem(item("Next Change", #selector(AppDelegate.nextChange), arrow(NSDownArrowFunctionKey), [.command, .option], target: target))
+    menu.addItem(item("Previous Change", #selector(AppDelegate.prevChange), arrow(NSUpArrowFunctionKey), [.command, .option], target: target))
     menu.addItem(.separator())
     menu.addItem(AppearanceMenu.shared.item())
     for themeItem in ThemeMenu.shared.items() {

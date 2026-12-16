@@ -158,7 +158,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     #selector(showBranches), #selector(refresh), #selector(openTerminal), #selector(showFinder), #selector(copyPath),
     #selector(toggleCommitFiles), #selector(save), #selector(toggleEdit), #selector(openInEditor),
     #selector(push), #selector(pull), #selector(fetch), #selector(openRepo), #selector(switchRepo),
-    #selector(importDesktop), #selector(showChanges), #selector(showHistory), #selector(toggleFullFile)
+    #selector(importDesktop), #selector(showChanges), #selector(showHistory), #selector(toggleFullFile),
+    #selector(nextChange), #selector(prevChange)
   ]
 
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
@@ -186,6 +187,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     case #selector(toggleFullFile):
       item.state = DiffOptions.fullFile ? .on : .off
       return true
+    case #selector(nextChange):
+      return DiffPaneController.active?.navState.canNext == true
+    case #selector(prevChange):
+      return DiffPaneController.active?.navState.canPrev == true
     case #selector(save):
       return model.tab == .changes && model.changes.isDirty
     case #selector(toggleEdit):
@@ -288,6 +293,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
   @objc func toggleFullFile(_ sender: Any?) {
     DiffOptions.fullFile.toggle()
+  }
+
+  @objc func nextChange(_ sender: Any?) {
+    DiffPaneController.active?.goChange(.next)
+  }
+
+  @objc func prevChange(_ sender: Any?) {
+    DiffPaneController.active?.goChange(.prev)
   }
 
   @objc func showBranches(_ sender: Any?) {

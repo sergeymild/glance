@@ -50,6 +50,13 @@ enum EditStep: Equatable {
   case captureTo(String)
   case activate
   case toggleFullFile
+  case nextChange
+  case prevChange
+  case pressNextChange
+  case pressPrevChange
+  case checkNav
+  case focusDiff
+  case scrollDiff(Int)
   case openInEditor
   case openRepo(String)
   case reviewSelect(String)
@@ -142,6 +149,13 @@ enum EditStep: Equatable {
     case .captureTo: "capture-to"
     case .activate: "activate"
     case .toggleFullFile: "toggle-full-file"
+    case .nextChange: "next-change"
+    case .prevChange: "prev-change"
+    case .pressNextChange: "press-next-change"
+    case .pressPrevChange: "press-prev-change"
+    case .checkNav: "check-nav"
+    case .focusDiff: "focus-diff"
+    case .scrollDiff: "scroll-diff"
     case .openInEditor: "open-in-editor"
     case .openRepo: "open-repo"
     case .reviewSelect: "review-select"
@@ -187,7 +201,7 @@ enum EditStep: Equatable {
 
   var detail: String {
     switch self {
-    case .editLine(let line), .doubleClickLine(let line), .waitMs(let line), .clickTask(let line), .clickLink(let line), .reviewDeleteComment(let line), .reviewEditComment(let line), .reviewResolve(let line), .reviewUnresolve(let line), .reviewDismissFinding(let line), .reviewFindingToComment(let line), .reviewFix(let line), .reviewSelectFinding(let line), .resizeWindow(let line): "\(line)"
+    case .editLine(let line), .doubleClickLine(let line), .waitMs(let line), .clickTask(let line), .clickLink(let line), .reviewDeleteComment(let line), .reviewEditComment(let line), .reviewResolve(let line), .reviewUnresolve(let line), .reviewDismissFinding(let line), .reviewFindingToComment(let line), .reviewFix(let line), .reviewSelectFinding(let line), .resizeWindow(let line), .scrollDiff(let line): "\(line)"
     case .reviewReply(let index, let text), .reviewSetText(let index, let text): "\(index) \(text)"
     case .reviewComment(let spec, let text): "\(spec) \(text)"
     case .type(let text): text
@@ -593,6 +607,26 @@ struct LaunchArgs {
         result.steps.append(.toggleFullFile)
         i += 1
         continue
+      case "--next-change", "--prev-change", "--press-next-change", "--press-prev-change", "--check-nav", "--focus-diff":
+        let steps: [String: EditStep] = [
+          "--next-change": .nextChange,
+          "--prev-change": .prevChange,
+          "--press-next-change": .pressNextChange,
+          "--press-prev-change": .pressPrevChange,
+          "--check-nav": .checkNav,
+          "--focus-diff": .focusDiff
+        ]
+        if let step = steps[args[i]] {
+          result.steps.append(step)
+        }
+        i += 1
+        continue
+      case "--scroll-diff":
+        guard let points = value.flatMap({ Int($0) }) else {
+          result.parseError = "--scroll-diff needs a number of points"
+          return result
+        }
+        result.steps.append(.scrollDiff(points))
       case "--open-in-editor":
         result.steps.append(.openInEditor)
         i += 1

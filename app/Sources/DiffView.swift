@@ -26,6 +26,14 @@ final class DiffPaneController: NSViewController {
       EditSteps.pane = self
     }
   }
+  private static let live = NSHashTable<DiffPaneController>.weakObjects()
+
+  static var active: DiffPaneController? {
+    live.allObjects.first { pane in
+      pane.isViewLoaded && pane.view.window != nil && !pane.view.isHiddenOrHasHiddenAncestor && !pane.table.isHidden
+    }
+  }
+
   private let message = DiffMessageView()
   private let blank = NSView()
   private(set) var editor: FileEditorView?
@@ -61,6 +69,27 @@ final class DiffPaneController: NSViewController {
     table.isHidden = true
     message.isHidden = true
     view = root
+    Self.live.add(self)
+    header.onPrevChange = { [weak self] in self?.goChange(.prev) }
+    header.onNextChange = { [weak self] in self?.goChange(.next) }
+    table.nav.onChange = { [weak self] in self?.syncNav() }
+  }
+
+  var navState: DiffChangeState {
+    table.nav.state
+  }
+
+  @discardableResult
+  func goChange(_ direction: DiffChangeNav.Direction) -> Bool {
+    table.nav.go(direction)
+  }
+
+  private func syncNav() {
+    guard !table.isHidden else {
+      header.showNav(nil)
+      return
+    }
+    header.showNav(table.nav.state)
   }
 
   func show(
@@ -78,9 +107,15 @@ final class DiffPaneController: NSViewController {
     header.show(file: file, path: path, diff: diff, dirty: dirty, saving: saving, editing: editing != nil)
     if let editing {
       showEditor(editing)
+      header.showNav(nil)
+      table.nav.refresh()
       return
     }
     hideEditor()
+    defer {
+      table.nav.refresh()
+      syncNav()
+    }
     let text: String? = if let error {
       error
     } else if let diff, diff.tooLarge {
@@ -445,7 +480,12 @@ struct DiffPosition: Equatable {
 final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
   static var board = NSPasteboard.general
   let table = DiffTable()
-  var document: DiffDocument?
+  private(set) lazy var nav = DiffChangeNav(self)
+  var document: DiffDocument? {
+    didSet {
+      nav.invalidate()
+    }
+  }
   var onDoubleClick: ((Int) -> Void)?
   var review: ReviewActions?
   private(set) var annotations = DiffAnnotations.empty
@@ -486,6 +526,8 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     NotificationCenter.default.addObserver(self, selector: #selector(fullFileChanged), name: DiffOptions.changed, object: nil)
     postsFrameChangedNotifications = true
     NotificationCenter.default.addObserver(self, selector: #selector(widthChanged), name: NSView.frameDidChangeNotification, object: self)
+    contentView.postsBoundsChangedNotifications = true
+    NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: contentView)
     hasVerticalScroller = true
     hasHorizontalScroller = true
     autohidesScrollers = true
@@ -525,6 +567,10 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
       table.layoutSubtreeIfNeeded()
       EditSteps.tableSettled()
     }
+  }
+
+  @objc private func scrolled() {
+    nav.refresh()
   }
 
   @objc private func fullFileChanged() {

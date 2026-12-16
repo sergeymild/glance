@@ -30,7 +30,7 @@ The core is written in Rust (gix for reads, the system `git` for checkout, fetch
 
 - Changes tab: working copy against HEAD, updated live.
 - History tab: commit list, per-commit file list and diffs.
-- Diffs with tree-sitter syntax highlighting, word-level change marks inside modified lines and context expansion. Select diff text with the mouse and copy it with ⌘C; long lines scroll sideways.
+- Diffs with tree-sitter syntax highlighting, word-level change marks inside modified lines and context expansion. Select diff text with the mouse and copy it with ⌘C; long lines scroll sideways. Two arrows in the diff header (View, Next Change / Previous Change) jump to the next or previous change that is not on screen, with a counter like 2 / 5; the change stops a third of the way down and flashes briefly.
 - Status filter on every changed files list.
 - Edit mode: change the whole file in place from its diff (see [Editing](#editing)).
 - Themes: light and dark themes from the View menu, plus your own as JSON files (View → Open Themes Folder).
@@ -144,6 +144,7 @@ open "glance://open?path=%2FUsers%2Fme%2Fproject&tab=changes"
 | ⌘1 / ⌘2 / ⌘3 | Changes / History / Review tab |
 | ⌘B | Show branches |
 | ⌘E | Edit the file |
+| ⌥⌘↓ / ⌥⌘↑ | Next / previous change in the diff (not in Edit mode) |
 | ⇧⌘O | Open the file in its default app |
 | ⌘P | Push |
 | ⇧⌘P | Pull |

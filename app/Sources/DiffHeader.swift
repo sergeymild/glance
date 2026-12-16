@@ -3,6 +3,7 @@ import AppKit
 @MainActor
 final class DiffHeader: NSView {
   static let height: CGFloat = 40
+  static let minPath: CGFloat = 96
 
   let toggle = IconButton(symbol: "sidebar.left", label: "Hide Commit Files", id: "commit.filesToggle", size: 13)
   let fullFile = IconButton(
@@ -11,6 +12,8 @@ final class DiffHeader: NSView {
     id: "diff.fullFileToggle",
     size: 13
   )
+  let prevChange = IconButton(symbol: "chevron.up", label: "Previous Change", id: "diff.prevChange", size: 12)
+  let nextChange = IconButton(symbol: "chevron.down", label: "Next Change", id: "diff.nextChange", size: 12)
   let save = IconButton(symbol: "square.and.arrow.down", label: "Save", id: "diff.save", size: 13)
   let edit = IconButton(symbol: "pencil", label: "Edit File", id: "diff.edit", size: 13)
   let openInEditor = IconButton(
@@ -22,6 +25,8 @@ final class DiffHeader: NSView {
   var onToggle: (() -> Void)?
   var onSave: (() -> Void)?
   var onEdit: (() -> Void)?
+  var onPrevChange: (() -> Void)?
+  var onNextChange: (() -> Void)?
   var hasToggle = false {
     didSet {
       toggle.isHidden = !hasToggle
@@ -38,6 +43,7 @@ final class DiffHeader: NSView {
   private let path = label()
   private let stats = label()
   private let note = label()
+  private let counter = label()
   private var flashing = 0
   private let dot = DirtyDotView(id: "diff.dirty", label: "Unsaved changes")
   private let spinner = NSProgressIndicator()
@@ -45,6 +51,10 @@ final class DiffHeader: NSView {
   private var counted: (UUID, Int, Int)?
   private var tooLarge = false
   private var opensExternally = false
+  private let spacer = NSView()
+  private var statsWanted = false
+  private var navWanted = false
+  private var squeeze = 0
 
   init() {
     super.init(frame: .zero)
@@ -70,6 +80,18 @@ final class DiffHeader: NSView {
     fullFile.isHidden = true
     fullFile.target = self
     fullFile.action = #selector(onFullFilePress)
+    for button in [prevChange, nextChange] {
+      button.isHidden = true
+      button.target = self
+    }
+    prevChange.action = #selector(onPrevChangePress)
+    nextChange.action = #selector(onNextChangePress)
+    counter.isHidden = true
+    counter.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
+    counter.textColor = Theme.muted
+    counter.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+    counter.setAccessibilityIdentifier("diff.changeCounter")
+    counter.cell?.setAccessibilityIdentifier("diff.changeCounter")
     NotificationCenter.default.addObserver(self, selector: #selector(syncFullFile), name: DiffOptions.changed, object: nil)
     syncFullFile()
     note.isHidden = true
@@ -84,17 +106,21 @@ final class DiffHeader: NSView {
     path.lineBreakMode = .byTruncatingHead
     path.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     stats.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-    let spacer = NSView()
     spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
     spacer.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-    let row = NSStackView(views: [toggle, badge, path, dot, spinner, stats, note, spacer, edit, save, openInEditor, fullFile])
+    let row = NSStackView(views: [toggle, badge, path, dot, spinner, stats, note, spacer, edit, save, openInEditor, counter, prevChange, nextChange, fullFile])
     row.orientation = .horizontal
     row.alignment = .centerY
     row.spacing = 8
     row.setCustomSpacing(10, after: path)
+    row.setCustomSpacing(2, after: counter)
+    row.setCustomSpacing(0, after: prevChange)
     row.translatesAutoresizingMaskIntoConstraints = false
     addSubview(row)
     leading = row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16)
+    let pathFloor = path.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.minPath)
+    pathFloor.priority = NSLayoutConstraint.Priority(490)
+    pathFloor.isActive = true
     NSLayoutConstraint.activate([
       leading,
       row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
@@ -111,6 +137,10 @@ final class DiffHeader: NSView {
       spinner.heightAnchor.constraint(equalToConstant: 12),
       openInEditor.widthAnchor.constraint(equalToConstant: 28),
       openInEditor.heightAnchor.constraint(equalToConstant: 26),
+      prevChange.widthAnchor.constraint(equalToConstant: 22),
+      prevChange.heightAnchor.constraint(equalToConstant: 26),
+      nextChange.widthAnchor.constraint(equalToConstant: 22),
+      nextChange.heightAnchor.constraint(equalToConstant: 26),
       fullFile.widthAnchor.constraint(equalToConstant: 28),
       fullFile.heightAnchor.constraint(equalToConstant: 26),
       badge.widthAnchor.constraint(equalToConstant: 18),
@@ -132,6 +162,14 @@ final class DiffHeader: NSView {
 
   @objc private func onEditPress() {
     onEdit?()
+  }
+
+  @objc private func onPrevChangePress() {
+    onPrevChange?()
+  }
+
+  @objc private func onNextChangePress() {
+    onNextChange?()
   }
 
   @objc private func onFullFilePress() {
@@ -157,6 +195,7 @@ final class DiffHeader: NSView {
     saving: Bool = false,
     editing: Bool = false
   ) {
+    needsLayout = true
     save.isHidden = diff?.editable != true
     edit.isHidden = !inChanges || value == nil || diff == nil
     edit.isEnabled = editing || diff?.editable == true
@@ -184,7 +223,7 @@ final class DiffHeader: NSView {
     guard let value else {
       badge.isHidden = true
       path.isHidden = true
-      stats.isHidden = true
+      showStats(false)
       return
     }
     tooLarge = diff?.fullFileTooLarge ?? false
@@ -193,7 +232,7 @@ final class DiffHeader: NSView {
     badge.isHidden = file == nil
     badge.item = file
     path.attributedStringValue = Self.title(value, old: file?.oldPath)
-    stats.isHidden = true
+    showStats(false)
     guard let diff else { return }
     if counted?.0 != diff.id {
       var added = 0
@@ -220,7 +259,55 @@ final class DiffHeader: NSView {
       attributes: [.font: font, .foregroundColor: Theme.statusDeleted]
     ))
     stats.attributedStringValue = text
-    stats.isHidden = false
+    showStats(true)
+  }
+
+  private func showStats(_ wanted: Bool) {
+    statsWanted = wanted
+    applySqueeze()
+  }
+
+  private func applySqueeze() {
+    counter.isHidden = !navWanted || squeeze >= 1
+    stats.isHidden = !statsWanted || squeeze >= 2
+  }
+
+  override func layout() {
+    super.layout()
+    let slack = path.frame.width + spacer.frame.width - Self.minPath
+    if slack < 0, squeeze < 2 {
+      squeeze += 1
+    } else if squeeze > 0 {
+      let back = squeeze == 2 ? stats : counter
+      guard slack >= back.fittingSize.width + 12 else { return }
+      squeeze -= 1
+    } else {
+      return
+    }
+    applySqueeze()
+    DispatchQueue.main.async { [weak self] in
+      self?.needsLayout = true
+    }
+  }
+
+  var navText: String {
+    counter.stringValue
+  }
+
+  func showNav(_ state: DiffChangeState?) {
+    needsLayout = true
+    let shown = (state?.count ?? 0) > 0
+    navWanted = shown
+    applySqueeze()
+    prevChange.isHidden = !shown
+    nextChange.isHidden = !shown
+    guard let state, shown else { return }
+    counter.stringValue = "\(state.current) / \(state.count)"
+    counter.setAccessibilityLabel("Change \(state.current) of \(state.count)")
+    prevChange.isEnabled = state.canPrev
+    prevChange.alphaValue = state.canPrev ? 1 : 0.4
+    nextChange.isEnabled = state.canNext
+    nextChange.alphaValue = state.canNext ? 1 : 0.4
   }
 
   func flashReadOnlyNote() {
