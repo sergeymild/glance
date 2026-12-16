@@ -56,6 +56,10 @@ final class FileEditorView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     nil
   }
 
+  deinit {
+    scroll.removeObserver(self, forKeyPath: "findBarVisible")
+  }
+
   private func setup() {
     clipsToBounds = true
     setAccessibilityElement(true)
@@ -120,6 +124,7 @@ final class FileEditorView: NSView, NSTextViewDelegate, NSMenuItemValidation {
       name: NSView.boundsDidChangeNotification,
       object: scroll.contentView
     )
+    scroll.addObserver(self, forKeyPath: "findBarVisible", options: [.new], context: nil)
     gutter.editor = self
     gutter.translatesAutoresizingMaskIntoConstraints = false
     scroll.translatesAutoresizingMaskIntoConstraints = false
@@ -140,8 +145,55 @@ final class FileEditorView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
   private static let huge: CGFloat = 10_000_000
 
+  override func observeValue(
+    forKeyPath keyPath: String?,
+    of object: Any?,
+    change: [NSKeyValueChangeKey: Any]?,
+    context: UnsafeMutableRawPointer?
+  ) {
+    guard keyPath == "findBarVisible" else {
+      super.observeValue(forKeyPath: keyPath, of: object, change: change, context: context)
+      return
+    }
+    MainActor.assumeIsolated {
+      watchFind()
+      syncFind()
+    }
+  }
+
+  @objc private func findEdited(_ note: Notification) {
+    syncFind()
+  }
+
+  private func watchFind() {
+    guard scroll.isFindBarVisible else {
+      if let watched = watchedFind {
+        NotificationCenter.default.removeObserver(self, name: NSControl.textDidChangeNotification, object: watched)
+        watchedFind = nil
+      }
+      return
+    }
+    guard watchedFind == nil, let field = findField else { return }
+    watchedFind = field
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(findEdited),
+      name: NSControl.textDidChangeNotification,
+      object: field
+    )
+  }
+
+  private func syncFind() {
+    guard markdown else { return }
+    styler.findChanged(scroll.isFindBarVisible ? (watchedFind ?? findField)?.stringValue ?? "" : "")
+  }
+
   override func layout() {
     super.layout()
+    if markdown, scroll.isFindBarVisible || !layoutManager.findText.isEmpty {
+      watchFind()
+      syncFind()
+    }
     textView.minSize = scroll.contentSize
     if markdown {
       let inset = max(28, floor((scroll.contentSize.width - MarkdownStyle.maxWidth) / 2))
@@ -182,6 +234,8 @@ final class FileEditorView: NSView, NSTextViewDelegate, NSMenuItemValidation {
   var isFindBarVisible: Bool {
     scroll.isFindBarVisible
   }
+
+  private weak var watchedFind: NSSearchField?
 
   private var findField: NSSearchField? {
     func field(in view: NSView?) -> NSSearchField? {
@@ -1138,6 +1192,16 @@ final class FileEditorView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     return out
   }
 
+  func tableDump() -> String {
+    guard EditMetrics.enabled else { return "" }
+    layoutManager.monoDrawn = 0
+    layoutManager.counting = true
+    textView.setNeedsDisplay(textView.visibleRect)
+    textView.displayIfNeeded()
+    layoutManager.counting = false
+    return layoutManager.tableDump(mono: layoutManager.monoDrawn)
+  }
+
   func burst(_ text: String, gapMs: Int = 0) async {
     guard EditMetrics.enabled else { return }
     await highlighted()
@@ -1191,6 +1255,36 @@ final class FileEditorView: NSView, NSTextViewDelegate, NSMenuItemValidation {
       }
     }
     return source.substring(with: task) != before
+  }
+
+  func typeFind(_ text: String) -> Bool {
+    guard EditMetrics.enabled, scroll.isFindBarVisible, let field = findField, let window,
+          window.makeFirstResponder(field), let editor = field.currentEditor()
+    else { return false }
+    editor.selectAll(nil)
+    editor.insertText(text)
+    return true
+  }
+
+  func clickCell(row: Int, column: Int, command: Bool, end: Bool) -> Bool {
+    guard EditMetrics.enabled, let window, let container = textView.textContainer,
+          let center = layoutManager.cellCenter(row: row, column: column, end: end, in: container)
+    else { return false }
+    let origin = textView.textContainerOrigin
+    let point = textView.convert(NSPoint(x: center.x + origin.x, y: center.y + origin.y), to: nil)
+    guard let event = NSEvent.mouseEvent(
+      with: .leftMouseDown,
+      location: point,
+      modifierFlags: command ? .command : [],
+      timestamp: ProcessInfo.processInfo.systemUptime,
+      windowNumber: window.windowNumber,
+      context: nil,
+      eventNumber: 0,
+      clickCount: 1,
+      pressure: 1
+    ) else { return false }
+    textView.mouseDown(with: event)
+    return true
   }
 
   func highlightsAreFresh() async -> Bool {

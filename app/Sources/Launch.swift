@@ -28,6 +28,10 @@ enum EditStep: Equatable {
   case saveTwice(String)
   case dumpText(String)
   case dumpStyle(String)
+  case dumpTable(String)
+  case clickCell(String)
+  case findType(String)
+  case caretLine(Int)
   case burst(String)
   case switchFile(String)
   case quitAfter
@@ -127,6 +131,10 @@ enum EditStep: Equatable {
     case .saveTwice: "save-twice"
     case .dumpText: "dump-text"
     case .dumpStyle: "dump-style"
+    case .dumpTable: "dump-table"
+    case .clickCell: "click-cell"
+    case .findType: "find-type"
+    case .caretLine: "caret-line"
     case .burst: "burst"
     case .switchFile: "switch-file"
     case .quitAfter: "quit-after"
@@ -201,11 +209,11 @@ enum EditStep: Equatable {
 
   var detail: String {
     switch self {
-    case .editLine(let line), .doubleClickLine(let line), .waitMs(let line), .clickTask(let line), .clickLink(let line), .reviewDeleteComment(let line), .reviewEditComment(let line), .reviewResolve(let line), .reviewUnresolve(let line), .reviewDismissFinding(let line), .reviewFindingToComment(let line), .reviewFix(let line), .reviewSelectFinding(let line), .resizeWindow(let line), .scrollDiff(let line): "\(line)"
+    case .editLine(let line), .caretLine(let line), .doubleClickLine(let line), .waitMs(let line), .clickTask(let line), .clickLink(let line), .reviewDeleteComment(let line), .reviewEditComment(let line), .reviewResolve(let line), .reviewUnresolve(let line), .reviewDismissFinding(let line), .reviewFindingToComment(let line), .reviewFix(let line), .reviewSelectFinding(let line), .resizeWindow(let line), .scrollDiff(let line): "\(line)"
     case .reviewReply(let index, let text), .reviewSetText(let index, let text): "\(index) \(text)"
     case .reviewComment(let spec, let text): "\(spec) \(text)"
     case .type(let text): text
-    case .switchFile(let value), .selectText(let value), .selectCommit(let value), .doubleClickText(let value), .tripleClickText(let value), .find(let value), .select(let value), .selectLines(let value), .openRepo(let value), .reviewSelect(let value), .reviewRunAgent(let value, _), .reviewGutter(let value), .reviewType(let value), .reviewPress(let value), .reviewBranch(let value), .reviewAccount(let value), .reviewAddAccountFolder(let value), .reviewRemoveAccountFolder(let value), .reviewSubmit(let value), .waitFile(let value), .reviewSummary(let value), .checkout(let value), .switchTab(let value), .setFilter(let value), .pressFilter(let value), .captureTo(let value), .answer(let value), .externalWrite(let value), .externalDelete(let value), .saveTwice(let value), .dumpText(let value), .dumpStyle(let value), .burst(let value), .target(let value): value
+    case .switchFile(let value), .selectText(let value), .selectCommit(let value), .doubleClickText(let value), .tripleClickText(let value), .find(let value), .select(let value), .selectLines(let value), .openRepo(let value), .reviewSelect(let value), .reviewRunAgent(let value, _), .reviewGutter(let value), .reviewType(let value), .reviewPress(let value), .reviewBranch(let value), .reviewAccount(let value), .reviewAddAccountFolder(let value), .reviewRemoveAccountFolder(let value), .reviewSubmit(let value), .waitFile(let value), .reviewSummary(let value), .checkout(let value), .switchTab(let value), .setFilter(let value), .pressFilter(let value), .captureTo(let value), .answer(let value), .externalWrite(let value), .externalDelete(let value), .saveTwice(let value), .dumpText(let value), .dumpStyle(let value), .dumpTable(let value), .clickCell(let value), .findType(let value), .burst(let value), .target(let value): value
     default: ""
     }
   }
@@ -584,7 +592,13 @@ struct LaunchArgs {
         result.steps.append(args[i] == "--undo" ? .undo : .redo)
         i += 1
         continue
-      case "--save-twice", "--dump-text", "--dump-style", "--burst":
+      case "--caret-line":
+        guard let line = value.flatMap({ Int($0) }), line > 0 else {
+          result.parseError = "--caret-line needs a positive line number"
+          return result
+        }
+        result.steps.append(.caretLine(line))
+      case "--save-twice", "--dump-text", "--dump-style", "--dump-table", "--click-cell", "--find-type", "--burst":
         guard let value else {
           result.parseError = "\(args[i]) needs a value"
           return result
@@ -592,6 +606,9 @@ struct LaunchArgs {
         switch args[i] {
         case "--save-twice": result.steps.append(.saveTwice(value))
         case "--dump-style": result.steps.append(.dumpStyle(value))
+        case "--dump-table": result.steps.append(.dumpTable(value))
+        case "--click-cell": result.steps.append(.clickCell(value))
+        case "--find-type": result.steps.append(.findType(value))
         case "--burst": result.steps.append(.burst(value))
         default: result.steps.append(.dumpText(value))
         }

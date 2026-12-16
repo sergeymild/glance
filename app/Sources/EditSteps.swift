@@ -129,7 +129,7 @@ enum EditSteps {
       }
       return FileManager.default.fileExists(atPath: path)
     case .resizeWindow(let delta):
-      guard let window = NSApp.windows.first(where: { $0 is MainWindow }) else { return false }
+      guard let window = NSApp.windows.first(where: { $0 is MainWindow }) ?? QuickEdit.target?.window else { return false }
       var frame = window.frame
       frame.size.width = max(window.minSize.width, frame.width + CGFloat(delta))
       window.setFrame(frame, display: true)
@@ -416,6 +416,28 @@ enum EditSteps {
       guard let quick = QuickEdit.target else { return false }
       await quick.editor.highlighted()
       return (try? quick.editor.styleDump().write(toFile: path, atomically: true, encoding: .utf8)) != nil
+    case .dumpTable(let path):
+      guard let quick = QuickEdit.target else { return false }
+      await quick.editor.highlighted()
+      return (try? quick.editor.tableDump().write(toFile: path, atomically: true, encoding: .utf8)) != nil
+    case .findType(let text):
+      guard let editor = await editor() else { return false }
+      let done = editor.typeFind(text)
+      try? await Task.sleep(for: .milliseconds(300))
+      return done
+    case .clickCell(let spec):
+      guard let quick = QuickEdit.target else { return false }
+      let parts = spec.split(separator: ":")
+      guard parts.count >= 2, let row = Int(parts[0]), let column = Int(parts[1]) else { return false }
+      await quick.editor.highlighted()
+      let done = quick.editor.clickCell(row: row, column: column, command: parts.contains("cmd"), end: parts.contains("end"))
+      try? await Task.sleep(for: .milliseconds(150))
+      return done
+    case .caretLine(let line):
+      guard let quick = QuickEdit.target else { return false }
+      quick.editor.reveal(line: line)
+      await quick.editor.highlighted()
+      return true
     case .burst(let text):
       guard let quick = QuickEdit.target else { return false }
       await quick.editor.burst(text, gapMs: LaunchArgs.current.typeGapMs)

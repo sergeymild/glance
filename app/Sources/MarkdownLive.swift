@@ -62,6 +62,8 @@ enum MarkdownStyle {
   static let blockBorder = Theme.token("mdBlockBorder", light: (0x000000, 0.06), dark: (0xFFFFFF, 0.06))
   static let quoteBar = Theme.token("mdQuoteBar", light: (0x0667D8, 0.35), dark: (0xB696F7, 0.45))
   static let rule = Theme.token("mdRule", light: (0x000000, 0.12), dark: (0xFFFFFF, 0.14))
+  static let tableLine = Theme.token("mdTableLine", light: (0x000000, 0.14), dark: (0xFFFFFF, 0.16))
+  static let tableHead = Theme.token("mdTableHead", light: (0x000000, 0.32), dark: (0xFFFFFF, 0.36))
 
   static let paragraph: NSParagraphStyle = {
     let style = NSMutableParagraphStyle()
@@ -138,7 +140,7 @@ enum MarkdownStyle {
     var out: [NSAttributedString.Key: Any] = [
       .font: font,
       .foregroundColor: color,
-      .paragraphStyle: paragraph(level: level, code: has(Bits.codeBlock), quote: has(Bits.quote))
+      .paragraphStyle: paragraph(level: level, code: has(Bits.codeBlock), quote: has(Bits.quote), table: has(Bits.table))
     ]
     if has(Bits.strike) {
       out[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
@@ -156,7 +158,8 @@ enum MarkdownStyle {
       (Bits.codeBlock, .mdCodeBlock),
       (Bits.rule, .mdRule),
       (Bits.link, .mdLink),
-      (Bits.number, .mdNumber)
+      (Bits.number, .mdNumber),
+      (Bits.table, .mdTable)
     ]
     for (bit, name) in flags where has(bit) {
       out[name] = true
@@ -169,8 +172,8 @@ enum MarkdownStyle {
 
   private static var paragraphs: [Int: NSParagraphStyle] = [:]
 
-  private static func paragraph(level: Int, code: Bool, quote: Bool) -> NSParagraphStyle {
-    let key = level * 4 + (code ? 1 : 0) + (quote ? 2 : 0)
+  private static func paragraph(level: Int, code: Bool, quote: Bool, table: Bool) -> NSParagraphStyle {
+    let key = level * 8 + (code ? 1 : 0) + (quote ? 2 : 0) + (table ? 4 : 0)
     if let hit = paragraphs[key] {
       return hit
     }
@@ -192,13 +195,16 @@ enum MarkdownStyle {
       style.firstLineHeadIndent = quoteInset
       style.headIndent = quoteInset
     }
+    if table {
+      style.paragraphSpacing = 0
+    }
     paragraphs[key] = style
     return style
   }
 }
 
 final class MarkdownLayoutManager: NSLayoutManager {
-  private struct Colors {
+  struct Colors {
     let block: NSColor
     let border: NSColor
     let quote: NSColor
@@ -206,11 +212,54 @@ final class MarkdownLayoutManager: NSLayoutManager {
     let code: NSColor
     let accent: NSColor
     let box: NSColor
+    let grid: NSColor
+    let head: NSColor
     let step: CGFloat
   }
 
   nonisolated(unsafe) var markdown = false
   nonisolated(unsafe) var revealed = NSRange(location: NSNotFound, length: 0)
+  nonisolated(unsafe) var tables: [MarkdownTableBlock] = []
+  nonisolated(unsafe) var findText = ""
+  nonisolated(unsafe) var folding = false
+  nonisolated(unsafe) var monoDrawn = 0
+  nonisolated(unsafe) var counting = false
+
+  override func processEditing(
+    for textStorage: NSTextStorage,
+    edited editMask: NSTextStorageEditActions,
+    range newCharRange: NSRange,
+    changeInLength delta: Int,
+    invalidatedRange invalidatedCharRange: NSRange
+  ) {
+    if !folding {
+      forget(edited: newCharRange, delta: delta)
+    }
+    super.processEditing(for: textStorage, edited: editMask, range: newCharRange, changeInLength: delta, invalidatedRange: invalidatedCharRange)
+  }
+
+  override func showCGGlyphs(
+    _ glyphs: UnsafePointer<CGGlyph>,
+    positions: UnsafePointer<CGPoint>,
+    count glyphCount: Int,
+    font: NSFont,
+    textMatrix: CGAffineTransform,
+    attributes: [NSAttributedString.Key: Any] = [:],
+    in graphicsContext: CGContext
+  ) {
+    if counting, font.isFixedPitch {
+      monoDrawn += glyphCount
+    }
+    super.showCGGlyphs(
+      glyphs,
+      positions: positions,
+      count: glyphCount,
+      font: font,
+      textMatrix: textMatrix,
+      attributes: attributes,
+      in: graphicsContext
+    )
+  }
 
   override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
     if markdown, let storage = textStorage, let container = textContainers.first {
@@ -223,17 +272,41 @@ final class MarkdownLayoutManager: NSLayoutManager {
           code: MarkdownStyle.codeBackground,
           accent: Theme.accent,
           box: Theme.muted.withAlphaComponent(0.7),
+          grid: MarkdownStyle.tableLine,
+          head: MarkdownStyle.tableHead,
           step: MarkdownStyle.quoteStep
         )
       }
       let chars = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
       drawBlocks(storage, container: container, chars: chars, origin: origin, colors: colors)
       drawInline(storage, container: container, chars: chars, origin: origin, colors: colors)
+      drawTables(storage, container: container, chars: chars, origin: origin, colors: colors)
     }
     super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
   }
 
-  private func isRevealed(_ range: NSRange) -> Bool {
+  override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+    guard markdown, glyphsToShow.length > 0 else {
+      super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
+      return
+    }
+    let chars = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+    var from = glyphsToShow.location
+    let end = NSMaxRange(glyphsToShow)
+    for block in tableBlocks(in: chars) where foldedGrid(block) != nil {
+      let folded = glyphRange(forCharacterRange: block.range, actualCharacterRange: nil)
+      let stop = min(folded.location, end)
+      if stop > from {
+        super.drawGlyphs(forGlyphRange: NSRange(location: from, length: stop - from), at: origin)
+      }
+      from = max(from, NSMaxRange(folded))
+    }
+    if from < end {
+      super.drawGlyphs(forGlyphRange: NSRange(location: from, length: end - from), at: origin)
+    }
+  }
+
+  func isRevealed(_ range: NSRange) -> Bool {
     revealed.location != NSNotFound && NSIntersectionRange(range, revealed).length > 0
   }
 
@@ -346,7 +419,7 @@ final class MarkdownLayoutManager: NSLayoutManager {
 
   private func drawInline(_ storage: NSTextStorage, container: NSTextContainer, chars: NSRange, origin: NSPoint, colors: Colors) {
     storage.enumerateAttribute(.mdCode, in: chars) { value, range, _ in
-      guard value != nil else { return }
+      guard value != nil, grid(at: range.location) == nil else { return }
       let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
       colors.code.setFill()
       enumerateEnclosingRects(
@@ -441,16 +514,30 @@ final class MarkdownStyler: NSObject, NSLayoutManagerDelegate {
   func caretMoved() {
     guard let manager, let storage else { return }
     let lines = caretLines()
+    let old = manager.revealed
     guard lines.location != revealedStart else {
       manager.revealed = lines
+      syncTables(in: old, lines, length: storage.length)
       return
     }
-    let old = manager.revealed
     revealedStart = lines.location
     manager.revealed = lines
     for range in [old, lines] where range.location != NSNotFound && NSMaxRange(range) <= storage.length {
       refresh(range)
     }
+    syncTables(in: old, lines, length: storage.length)
+  }
+
+  private func syncTables(in first: NSRange, _ second: NSRange, length: Int) {
+    for range in [first, second] where range.location != NSNotFound && NSMaxRange(range) <= length {
+      syncTables(in: range)
+    }
+  }
+
+  func findChanged(_ text: String) {
+    guard let manager, let storage, manager.findText != text else { return }
+    manager.findText = text
+    syncTables(in: NSRange(location: 0, length: storage.length))
   }
 
   private func refresh(_ range: NSRange) {
@@ -478,9 +565,86 @@ final class MarkdownStyler: NSObject, NSLayoutManagerDelegate {
     }
     hang(range)
     storage.endEditing()
-    if let manager, NSIntersectionRange(range, manager.revealed).length > 0 {
-      refresh(manager.revealed)
+    if let manager {
+      syncTables(in: range, restyled: true)
+      if NSIntersectionRange(range, manager.revealed).length > 0 {
+        refresh(manager.revealed)
+      }
     }
+  }
+
+  private func syncTables(in range: NSRange, restyled: Bool = false) {
+    guard let manager, let storage else { return }
+    for block in manager.tableBlocks(in: range) {
+      let grid = manager.foldedGrid(block)
+      let mode: NSLineBreakMode = grid != nil ? .byClipping : .byWordWrapping
+      let shape = grid.map { $0.widths + $0.heights } ?? []
+      let current = (storage.attribute(.paragraphStyle, at: block.range.location, effectiveRange: nil) as? NSParagraphStyle)?.lineBreakMode
+      if current != mode || block.laidOut != shape {
+        setMode(mode, in: block.range)
+        relayout(block.range)
+        block.laidOut = shape
+      } else if restyled {
+        let part = NSIntersectionRange(range, block.range)
+        setMode(mode, in: part)
+        relayout(part)
+      }
+    }
+  }
+
+  private func relayout(_ range: NSRange) {
+    guard let manager else { return }
+    manager.invalidateGlyphs(forCharacterRange: range, changeInLength: 0, actualCharacterRange: nil)
+    manager.invalidateLayout(forCharacterRange: range, actualCharacterRange: nil)
+    manager.invalidateDisplay(forCharacterRange: range)
+  }
+
+  private func setMode(_ mode: NSLineBreakMode, in range: NSRange) {
+    guard let manager, let storage, range.length > 0 else { return }
+    manager.folding = true
+    defer { manager.folding = false }
+    storage.beginEditing()
+    storage.enumerateAttribute(.paragraphStyle, in: range) { value, run, _ in
+      guard let style = value as? NSParagraphStyle,
+            style.lineBreakMode != mode,
+            let copy = style.mutableCopy() as? NSMutableParagraphStyle
+      else { return }
+      copy.lineBreakMode = mode
+      storage.addAttribute(.paragraphStyle, value: copy, range: run)
+    }
+    storage.endEditing()
+  }
+
+  private func complete(_ range: NSRange, _ buffer: EditBuffer) {
+    guard let storage, range.length > 0 else { return }
+    let text = storage.mutableString
+    func table(_ at: Int) -> Bool {
+      storage.attribute(.mdTable, at: at, effectiveRange: nil) != nil
+    }
+    func open(_ line: NSRange) -> Bool {
+      storage.attribute(.mdStale, at: line.location, effectiveRange: nil) != nil
+        && !text.substring(with: line).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    var start = range.location
+    var end = NSMaxRange(range)
+    if table(range.location) {
+      while start > 0 {
+        let before = text.lineRange(for: NSRange(location: start - 1, length: 0))
+        guard open(before) else { break }
+        start = before.location
+      }
+    }
+    if table(text.lineRange(for: NSRange(location: end - 1, length: 0)).location) {
+      while end < text.length {
+        let after = text.lineRange(for: NSRange(location: end, length: 0))
+        guard open(after) else { break }
+        end = NSMaxRange(after)
+      }
+    }
+    guard start < range.location || end > NSMaxRange(range) else { return }
+    let span = NSRange(location: start, length: end - start)
+    guard let runs = buffer.markdownRuns(start: UInt32(span.location), length: UInt32(span.length)) else { return }
+    apply(span, runs)
   }
 
   private func hang(_ range: NSRange) {
@@ -563,6 +727,7 @@ final class MarkdownStyler: NSObject, NSLayoutManagerDelegate {
             let runs = buffer.markdownRuns(start: UInt32(stale.location), length: UInt32(stale.length))
       else { break }
       apply(stale, runs)
+      complete(stale, buffer)
       styled = true
     }
     return styled
@@ -618,6 +783,24 @@ final class MarkdownStyler: NSObject, NSLayoutManagerDelegate {
     }
     layoutManager.setGlyphs(nextGlyphs, properties: nextProps, characterIndexes: charIndexes, font: font, forGlyphRange: glyphRange)
     return count
+  }
+
+  nonisolated func layoutManager(
+    _ layoutManager: NSLayoutManager,
+    shouldSetLineFragmentRect lineFragmentRect: UnsafeMutablePointer<NSRect>,
+    lineFragmentUsedRect: UnsafeMutablePointer<NSRect>,
+    baselineOffset: UnsafeMutablePointer<CGFloat>,
+    in textContainer: NSTextContainer,
+    forGlyphRange glyphRange: NSRange
+  ) -> Bool {
+    guard glyphRange.length > 0, let manager = layoutManager as? MarkdownLayoutManager else { return false }
+    let index = layoutManager.characterIndexForGlyph(at: glyphRange.location)
+    guard let grid = manager.grid(at: index) else { return false }
+    let height = grid.lineHeight(grid.line(at: index))
+    lineFragmentRect.pointee.size.height = height
+    lineFragmentUsedRect.pointee.size.height = min(lineFragmentUsedRect.pointee.size.height, height)
+    baselineOffset.pointee = floor(height * 0.8)
+    return true
   }
 
   nonisolated private func bullet(_ font: NSFont) -> CGGlyph {
@@ -874,6 +1057,16 @@ final class MarkdownStyler: NSObject, NSLayoutManagerDelegate {
     let glyph = manager.glyphIndex(for: local, in: container, fractionOfDistanceThroughGlyph: &fraction)
     let index = manager.characterIndexForGlyph(at: glyph)
     guard let storage, index < storage.length else { return false }
+    if let hit = manager.cell(at: local, in: container) {
+      let offset = hit.grid.offset(row: hit.row, column: hit.column, at: hit.point)
+      if event.modifierFlags.contains(.command), offset.character < storage.length,
+         storage.attribute(.mdLink, at: offset.character, effectiveRange: nil) != nil {
+        return onLink?(offset.character) == true
+      }
+      textView.window?.makeFirstResponder(textView)
+      textView.setSelectedRange(NSRange(location: min(offset.caret, storage.length), length: 0))
+      return true
+    }
     let rect = manager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
     guard rect.insetBy(dx: -2, dy: -2).contains(local) else { return false }
     if storage.attribute(.mdTask, at: index, effectiveRange: nil) != nil,
