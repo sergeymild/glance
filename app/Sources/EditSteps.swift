@@ -15,6 +15,16 @@ enum EditSteps {
     guard waiting else { return }
     started = true
     report("edit-objects=\((model?.changes.session == nil ? 0 : 1) + (pane?.editor == nil ? 0 : 1))")
+    runSteps()
+  }
+
+  static func editorReady() {
+    guard waiting else { return }
+    started = true
+    runSteps()
+  }
+
+  private static func runSteps() {
     let steps = LaunchArgs.current.steps
     Task {
       for step in steps {
@@ -23,8 +33,18 @@ enum EditSteps {
           RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } }
           continue
         }
+        if step == .closeAll {
+          (NSApp.delegate as? AppDelegate)?.closeAll(nil)
+          continue
+        }
+        if step == .saveBg {
+          if let quick = QuickEdit.target {
+            Task { await quick.save() }
+          }
+          continue
+        }
         if step == .closeWindow {
-          NSApp.windows.first { $0.isVisible }?.performClose(nil)
+          targetWindow?.performClose(nil)
           continue
         }
         guard await run(step) else {
@@ -38,6 +58,22 @@ enum EditSteps {
       }
       report("edit-steps-done")
     }
+  }
+
+  static var targetWindow: NSWindow? {
+    QuickEdit.target?.window ?? NSApp.windows.first { $0.isVisible }
+  }
+
+  private static func menuItem(_ action: Selector, in menu: NSMenu?) -> NSMenuItem? {
+    for item in menu?.items ?? [] {
+      if item.action == action {
+        return item
+      }
+      if let found = menuItem(action, in: item.submenu) {
+        return found
+      }
+    }
+    return nil
   }
 
   private static func run(_ step: EditStep) async -> Bool {
@@ -216,13 +252,18 @@ enum EditSteps {
       await editor.type(text, gapMs: LaunchArgs.current.typeGapMs)
       return true
     case .escape:
+      if let quick = QuickEdit.target {
+        quick.editor.textView.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        return true
+      }
       guard let editor = await editor() else { return false }
       editor.textView.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
       await settled()
       return true
     case .undo, .redo:
       let name = step == .undo ? "undo" : "redo"
-      guard let manager = pane?.editor?.session.flatMap({ _ in pane?.editor?.textView.undoManager }),
+      let current = QuickEdit.target?.editor ?? pane?.editor
+      guard let manager = current?.session.flatMap({ _ in current?.textView.undoManager }),
             step == .undo ? manager.canUndo : manager.canRedo
       else {
         report("\(name)-empty")
@@ -286,8 +327,25 @@ enum EditSteps {
       let start = editor.offset(ofLine: bounds[0])
       editor.textView.setSelectedRange(NSRange(location: start, length: editor.offset(ofLine: bounds[1] + 1) - start))
       return true
+    case .toggleMarkdown:
+      guard let quick = QuickEdit.target, quick.canToggleMarkdown else { return false }
+      (NSApp.delegate as? AppDelegate)?.toggleMarkdown(nil)
+      try? await Task.sleep(for: .milliseconds(400))
+      return true
+    case .checkMenu:
+      guard let delegate = NSApp.delegate as? AppDelegate,
+            let item = menuItem(#selector(AppDelegate.toggleMarkdown), in: NSApp.mainMenu)
+      else { return false }
+      let enabled = delegate.validateMenuItem(item)
+      report("menu-toggle-markdown enabled=\(enabled ? 1 : 0) title=\(item.title)")
+      return true
     case .toggleComment:
-      guard let editor = await editor(), press("/", .command) else { return false }
+      guard let editor = await editor() else { return false }
+      guard editor.hasCommentStyle || QuickEdit.target == nil else {
+        report("toggle-comment-disabled")
+        return true
+      }
+      guard press("/", .command) else { return false }
       let range = editor.textView.selectedRange()
       report(
         "comment-selection from=\(editor.line(of: range.location)) to=\(editor.line(of: NSMaxRange(range))) length=\(range.length)"
@@ -298,6 +356,10 @@ enum EditSteps {
       report(editor.checkGutter())
       return true
     case .save:
+      if let quick = QuickEdit.target {
+        await quick.save()
+        return true
+      }
       guard let changes = model?.changes else { return false }
       let progress = SaveProgress()
       Task {
@@ -308,8 +370,29 @@ enum EditSteps {
         try? await Task.sleep(for: .milliseconds(20))
       }
       return true
+    case .saveTwice(let text):
+      guard let quick = QuickEdit.target else { return false }
+      let first = Task { await quick.save() }
+      await Task.yield()
+      quick.editor.textView.insertText(text, replacementRange: quick.editor.textView.selectedRange())
+      await quick.save()
+      await first.value
+      return true
+    case .dumpText(let path):
+      guard let quick = QuickEdit.target else { return false }
+      return (try? quick.editor.textView.string.write(toFile: path, atomically: true, encoding: .utf8)) != nil
+    case .dumpStyle(let path):
+      guard let quick = QuickEdit.target else { return false }
+      await quick.editor.highlighted()
+      return (try? quick.editor.styleDump().write(toFile: path, atomically: true, encoding: .utf8)) != nil
+    case .burst(let text):
+      guard let quick = QuickEdit.target else { return false }
+      await quick.editor.burst(text, gapMs: LaunchArgs.current.typeGapMs)
+      return true
     case .switchFile(let path):
       return switchFile(path)
+    case .target(let name):
+      return QuickEdit.pin(name)
     case .reviewSelect(let path):
       guard let review = model?.review else { return false }
       review.select(path)
@@ -483,7 +566,20 @@ enum EditSteps {
       guard let review = model?.review else { return false }
       review.fetched()
       return true
-    case .quitAfter, .closeWindow:
+    case .reportMemory:
+      report("memory-footprint-mb=\(footprintMb())")
+      return true
+    case .clickTask(let line):
+      guard let editor = await editor() else { return false }
+      _ = await editor.highlightsAreFresh()
+      report("click-task line=\(line) toggled=\(editor.clickTask(line: line))")
+      return true
+    case .clickLink(let line):
+      guard let editor = await editor() else { return false }
+      _ = await editor.highlightsAreFresh()
+      _ = editor.clickTask(line: line, link: true)
+      return true
+    case .quitAfter, .closeWindow, .closeAll, .saveBg:
       return false
     }
   }
@@ -510,9 +606,21 @@ enum EditSteps {
     return nil
   }
 
+  private static func footprintMb() -> String {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+    let result = withUnsafeMutablePointer(to: &info) {
+      $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+        task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+      }
+    }
+    guard result == KERN_SUCCESS else { return "-" }
+    return String(format: "%.1f", Double(info.phys_footprint) / 1_048_576)
+  }
+
   private static func press(_ key: String, _ flags: NSEvent.ModifierFlags) -> Bool {
     guard
-      let window = pane?.view.window,
+      let window = QuickEdit.target?.window ?? pane?.view.window,
       let event = NSEvent.keyEvent(
         with: .keyDown,
         location: .zero,
@@ -541,6 +649,9 @@ enum EditSteps {
   }
 
   private static func editor() async -> FileEditorView? {
+    if let quick = QuickEdit.target {
+      return quick.editor.session == nil ? nil : quick.editor
+    }
     for _ in 0..<150 {
       if let editor = pane?.editor,
          editor.session != nil,
@@ -590,7 +701,9 @@ enum EditSteps {
   }
 
   private static func answer(_ name: String) async -> Bool {
-    let ids = ["saveError", "conflict", "deleted"].map { "diff.\($0).\(name)" } + ["review.submitPreview.\(name)", "review.fixConfirm.\(name)"]
+    let ids = ["diff", "quickEdit"].flatMap { prefix in
+      ["saveError", "conflict", "deleted"].map { "\(prefix).\($0).\(name)" }
+    } + ["review.submitPreview.\(name)", "review.fixConfirm.\(name)"]
     for _ in 0..<50 {
       let sheets = NSApp.windows.compactMap(\.attachedSheet) + NSApp.windows.filter { $0.isVisible && $0.level == .modalPanel }
       for sheet in sheets {

@@ -1221,6 +1221,47 @@ for mode in light dark; do
 done
 unset file
 
+fresh_repo
+sed 's/^line 6$/line 6x/' "$tmp/a.ref" > "$tmp/a.want"
+xattr -w org.test.k v "$repo/a.txt"
+chmod +a "staff allow read" "$repo/a.txt"
+acl="$(ls -le "$repo/a.txt" | tail -n +2)"
+chmod 555 "$repo"
+inode="$(stat -f %i "$repo/a.txt")"
+run "$repo" --edit-line 6 --type '\ex' --save
+ok=0
+expect_log "edit-saved" 20 && ok=1
+stop
+writable_repo
+[ "$ok" = 1 ] && [ "$(stat -f %i "$repo/a.txt")" = "$inode" ] && cmp -s "$tmp/a.want" "$repo/a.txt" \
+  && [ "$(xattr -p org.test.k "$repo/a.txt")" = v ] && [ -n "$acl" ] && [ "$(ls -le "$repo/a.txt" | tail -n +2)" = "$acl" ] || ok=0
+check "save in a read-only folder writes the file in place and keeps xattr and ACL" "$ok"
+
+fresh_repo
+chmod 444 "$repo/a.txt"
+inode="$(stat -f %i "$repo/a.txt")"
+run "$repo" --edit-line 6 --type '\ex' --escape --answer stay --wait-ms 500
+ok=0
+expect_log "edit-alert title=Couldn't save a.txt" 20 && ok=1
+stop
+[ "$ok" = 1 ] && [ "$(stat -f %i "$repo/a.txt")" = "$inode" ] && cmp -s "$tmp/a.ref" "$repo/a.txt" && ! grep -q "glance: edit-saved" "$log" || ok=0
+check "save of a read-only file in a writable folder fails and leaves the file" "$ok"
+writable_repo
+
+fresh_repo
+sed 's/^line 6$/line 6x/' "$tmp/a.ref" > "$tmp/a.want"
+xattr -w org.test.k v "$repo/a.txt"
+chmod +a "staff allow read" "$repo/a.txt"
+inode="$(stat -f %i "$repo/a.txt")"
+acl="$(ls -le "$repo/a.txt" | tail -n +2)"
+run "$repo" --edit-line 6 --type '\ex' --save
+ok=0
+expect_log "edit-saved" 20 && ok=1
+stop
+[ "$ok" = 1 ] && [ "$(stat -f %i "$repo/a.txt")" != "$inode" ] && [ "$(xattr -p org.test.k "$repo/a.txt")" = v ] \
+  && [ -n "$acl" ] && [ "$(ls -le "$repo/a.txt" | tail -n +2)" = "$acl" ] && cmp -s "$tmp/a.want" "$repo/a.txt" || ok=0
+check "atomic save keeps the xattr and the ACL on the new file" "$ok"
+
 echo "front after: $(lsappinfo info -only name "$(lsappinfo front)" | head -1)"
 ok=1
 grep -q -- "--support-dir $tmp" "$front_log" 2>/dev/null && ok=0

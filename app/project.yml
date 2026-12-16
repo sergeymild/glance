@@ -21,6 +21,8 @@ targets:
       - path: Assets.xcassets
       - path: Resources/Themes
         type: folder
+      - path: Resources/glance
+        buildPhase: resources
     settings:
       base:
         PRODUCT_NAME: Glance

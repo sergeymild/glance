@@ -27,6 +27,7 @@ cleanup() {
   kill "${front_pid:-}" 2>/dev/null && wait "$front_pid" 2>/dev/null || true
   stop_all_apps "$tmp"
   rm -rf "${tmp:?}"
+  [ -z "${cold:-}" ] || rm -rf "${cold:?}"
 }
 trap cleanup EXIT
 fail=0
@@ -91,13 +92,14 @@ keys=40
 bar_keys=20
 
 p95() {
-  local key="$1" want="$2" limit="$3"
+  local key="$1" want="$2" limit="$3" kind="${4:-}"
+  local pattern="glance: $key=[0-9.]+${kind:+ key=$kind}"
   local deadline=$((SECONDS + limit))
   while [ "$SECONDS" -lt "$deadline" ]; do
-    [ "$(appended | grep -cE "glance: $key=")" -ge "$want" ] && break
+    [ "$(appended | grep -cE "$pattern")" -ge "$want" ] && break
     sleep 0.3
   done
-  appended | grep -E "glance: $key=" | sed -E "s/.*glance: $key=([0-9.]+).*/\1/" | sort -n | awk '
+  appended | grep -E "$pattern" | sed -E "s/.*glance: $key=([0-9.]+).*/\1/" | sort -n | awk '
     { v[NR] = $1 }
     END {
       if (NR == 0) exit
@@ -178,16 +180,103 @@ launch --repo "$editrepo" --tab changes \
 edit_save="$(wait_for edit-save-ms 30)" || edit_save=""
 
 stop
+sleep 1
+
+md_keys=200
+md_enters=15
+md_file="$editrepo/huge.md"
+md_reset() {
+  git -C "$editrepo" checkout -q -- huge.md
+}
+
+md_reset
+launch --edit "$md_file:24978" --type-gap-ms 20 --type "$(printf 'x%.0s' $(seq 1 "$md_keys"))" --report-memory --quit-after
+md_key="$(p95 edit-keystroke-ms "$md_keys" 30 char)"
+md_styles="$(p95 edit-highlight-ms "$md_keys" 10 char)"
+md_memory="$(wait_for memory-footprint-mb 20)" || md_memory=""
+
+stop
+sleep 1
+
+md_reset
+launch --edit "$md_file:24983" --type-gap-ms 20 --type "\\e$(printf '\\nab%.0s' $(seq 1 "$md_enters"))" --report-memory --quit-after
+md_enter="$(p95 edit-highlight-ms "$md_enters" 30 enter)"
+
+stop
+sleep 1
+
+md_reset
+launch --edit "$md_file:24978" --type-gap-ms 2 --burst "$(printf 'x%.0s' $(seq 1 "$md_keys"))" --quit-after
+md_burst="$(p95 edit-keystroke-ms "$md_keys" 30 burst)"
+md_apply="$(p95 md-restyle-apply-ms 1 30)"
+md_dropped="$(appended | grep -c "glance: md-restyle-dropped")"
+
+stop
+sleep 1
+md_reset
+
+median() {
+  sort -n | awk '
+    { v[NR] = $1 }
+    END {
+      if (NR == 0) exit
+      print (NR % 2) ? v[(NR + 1) / 2] : (v[NR / 2] + v[NR / 2 + 1]) / 2
+    }'
+}
+
+cold="$(mktemp -d "${TMPDIR:-/tmp}/glance-perf.XXXXXX")"
+cold="$(cd "$cold" && pwd -P)"
+mkdir -p "$cold/outside"
+cp "$editrepo/huge.ts" "$cold/outside/huge.ts"
+cp -R "$editrepo" "$cold/repo"
+if git -C "$cold/outside" rev-parse --git-dir > /dev/null 2>&1; then
+  echo "cold outside folder $cold/outside is inside a repo" >&2
+  exit 1
+fi
+git -C "$cold/repo" rev-parse --git-dir > /dev/null 2>&1 || { echo "cold repo is not a repo" >&2; exit 1; }
+
+cold_runs() {
+  local file="$1" out="$2" i t0 line frame epoch deadline
+  : > "$out.frame"; : > "$out.wall"; : > "$out.highlight"; : > "$out.bars"
+  for i in 1 2 3 4 5 6; do
+    t0="$(perl -MTime::HiRes=time -e 'printf "%.1f", time*1000')"
+    launch --edit "$file" --wait-ms 1500 --quit-after
+    wait_app_pid "$support" || fail=1
+    deadline=$((SECONDS + 15))
+    while [ "$SECONDS" -lt "$deadline" ]; do
+      owned "$(cat "$support/glance.pid" 2>/dev/null || true)" "--support-dir $support" || break
+      sleep 0.2
+    done
+    stop
+    sleep 0.5
+    [ "$i" = 1 ] && continue
+    line="$(appended | grep -E "glance: quick-first-frame-ms=" | head -1)"
+    frame="$(echo "$line" | sed -nE 's/.*quick-first-frame-ms=([0-9.]+).*/\1/p')"
+    epoch="$(echo "$line" | sed -nE 's/.*epoch-ms=([0-9.]+).*/\1/p')"
+    [ -n "$frame" ] && echo "$frame" >> "$out.frame"
+    [ -n "$epoch" ] && awk -v e="$epoch" -v t="$t0" 'BEGIN { printf "%.1f\n", e - t }' >> "$out.wall"
+    appended | grep -E "glance: quick-highlight-ms=" | head -1 | sed -nE 's/.*quick-highlight-ms=([0-9.]+).*/\1/p' >> "$out.highlight" || true
+    appended | grep -E "glance: quick-bars-ms=" | head -1 | sed -nE 's/.*quick-bars-ms=([0-9.]+).*/\1/p' >> "$out.bars" || true
+  done
+}
+
+cold_runs "$cold/outside/huge.ts" "$cold/o"
+cold_runs "$cold/repo/huge.ts" "$cold/r"
+quick_open="$(median < "$cold/o.frame")"
+quick_wall="$(median < "$cold/o.wall")"
+quick_highlight="$(median < "$cold/o.highlight")"
+quick_open_repo="$(median < "$cold/r.frame")"
+quick_bars="$(median < "$cold/r.bars")"
 
 printf '\n%-22s %10s %10s  %s\n' "app metric" "ms" "budget ms" "result"
 check() {
-  local name="$1" value="$2" budget="$3"
+  local name="$1" value="$2" budget="$3" unit="${4:-ms}"
   if [ -z "$value" ]; then
     printf '%-22s %10s %10s  %s\n' "$name" "-" "$budget" "MISSING"
     fail=1
   elif awk -v v="$value" -v b="$budget" 'BEGIN { exit !(v > b) }'; then
     printf '%-22s %10s %10s  %s\n' "$name" "$value" "$budget" "OVER"
-    echo "$name: $value ms > budget $budget ms" >&2
+    echo "$name: $value $unit > budget $budget $unit" >&2
     fail=1
   else
     printf '%-22s %10s %10s  %s\n' "$name" "$value" "$budget" "ok"
@@ -207,6 +296,18 @@ check edit-keystroke-p95-ms "$edit_key" 8
 check edit-highlight-p95-ms "$edit_highlight" 30
 check edit-key-bars-p95-ms "$edit_bar_key" 12
 check edit-save-ms "$edit_save" 150
+check quick-open-ms "$quick_open" 170
+check quick-open-wall-ms "$quick_wall" 200
+check quick-open-repo-ms "$quick_open_repo" 170
+check quick-highlight-ms "$quick_highlight" 150
+check quick-bars-ms "$quick_bars" 200
+check md-keystroke-p95-ms "$md_key" 8
+check md-key-styles-p95-ms "$md_styles" 30
+check md-enter-styles-p95-ms "$md_enter" 30
+check md-memory-mb "$md_memory" 350 MB
+check md-burst-keystroke-p95-ms "$md_burst" 8
+check md-burst-apply-p95-ms "$md_apply" 30
+echo "md burst: dropped restyles=${md_dropped:-0}"
 echo "change-bars during typing: runs=${bars:-0} max-ms=${bars_ms:--}"
 [ "${bars:-0}" -ge "$((bar_keys / 2))" ] || { echo "change-bars: ${bars:-0} runs during typing, want >= $((bar_keys / 2))" >&2; fail=1; }
 [ "$edit_objects" = 0 ] || { echo "edit-objects: ${edit_objects:-missing}, want 0" >&2; fail=1; }

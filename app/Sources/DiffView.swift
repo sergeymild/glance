@@ -17,6 +17,7 @@ final class DiffPaneController: NSViewController {
       table.onDoubleClick = { [weak changes] line in changes?.beginEdit(line: line) }
       changes?.onRefused = { [weak header] in header?.flashReadOnlyNote() }
       changes?.onWrite = { [weak self] in self?.editor?.textView.breakUndoCoalescing() }
+      changes?.editorWindow = { [weak self] in self?.view.window ?? NSApp.mainWindow ?? NSApp.keyWindow ?? NSApp.windows.first(where: \.isVisible) }
       changes?.caretLine = { [weak self] in
         guard let editor = self?.editor, editor.session != nil else { return nil }
         return editor.caretLine

@@ -5,6 +5,7 @@ mod edit_buffer;
 mod env;
 mod error;
 mod lines;
+mod markdown;
 mod models;
 mod nested;
 mod range;
@@ -16,7 +17,7 @@ mod working;
 mod worktree;
 
 pub use desktop::import_desktop_repositories;
-pub use edit_buffer::{EditBuffer, LineChange, LineChangeKind};
+pub use edit_buffer::{EditBuffer, LineChange, LineChangeKind, MdRun};
 pub use error::CoreError;
 pub use models::*;
 pub use nested::{family_root, has_changes, nested_repositories};
@@ -40,6 +41,11 @@ pub fn git_tools_path() -> String {
 #[uniffi::export]
 pub fn warm_up_highlighting() {
     syntax::warm_up();
+}
+
+#[uniffi::export]
+pub fn markdown_heading_line(text: String, anchor: String) -> Option<u32> {
+    markdown::heading_line(&text, &anchor)
 }
 
 #[uniffi::export]

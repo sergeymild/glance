@@ -14,17 +14,23 @@ enum EditMetrics {
 final class FileEditorView: NSView, NSTextViewDelegate, NSMenuItemValidation {
   let textView = EditorTextView(usingTextLayoutManager: false)
   private let scroll = NSScrollView()
-  private let gutter = EditorGutter()
+  private let gutter: EditorGutter
+  private let idPrefix: String
   private var gutterWidth: NSLayoutConstraint!
   private var barsTask: Task<Void, Never>?
   private var changes: [Int: LineChangeKind] = [:]
   private var deletions = Set<Int>()
   private var shownLines = 0
+  private var scrollAnchor: Int?
+  private var hasBase = false
   var loadBase: ((String) async -> String?)?
+  var nilIsEmpty = true
+  var onBars: (() -> Void)?
   private(set) var session: EditSession?
   private(set) var buffer: EditBuffer?
   var onEscape: (() -> Void)?
   var onEdited: (() -> Void)?
+  var onHighlighted: (() -> Void)?
   private var pending: [(start: Int, length: Int, text: String)] = []
   private var generation = 0
   private var reparsing = false
@@ -35,9 +41,14 @@ final class FileEditorView: NSView, NSTextViewDelegate, NSMenuItemValidation {
   private var drawn: [(char: Int, label: Int, rolling: Bool)] = []
   private var comment: CommentStyle?
   private var lastEdit: CFTimeInterval = 0
+  private let layoutManager = MarkdownLayoutManager()
+  private lazy var styler = MarkdownStyler(textView: textView)
+  private(set) var markdown = false
 
-  override init(frame: NSRect) {
-    super.init(frame: frame)
+  init(idPrefix: String = "diff") {
+    self.idPrefix = idPrefix
+    gutter = EditorGutter(idPrefix: idPrefix)
+    super.init(frame: .zero)
     setup()
   }
 
@@ -49,7 +60,7 @@ final class FileEditorView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     clipsToBounds = true
     setAccessibilityElement(true)
     setAccessibilityRole(.group)
-    setAccessibilityIdentifier("diff.editorPane")
+    setAccessibilityIdentifier("\(idPrefix).editorPane")
     textView.isRichText = false
     textView.importsGraphics = false
     textView.allowsUndo = true
@@ -80,9 +91,20 @@ final class FileEditorView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     textView.maxSize = NSSize(width: Self.huge, height: Self.huge)
     textView.textContainer?.widthTracksTextView = false
     textView.textContainer?.containerSize = NSSize(width: Self.huge, height: Self.huge)
+    textView.textContainer?.replaceLayoutManager(layoutManager)
     textView.layoutManager?.allowsNonContiguousLayout = true
     textView.delegate = self
-    textView.setAccessibilityIdentifier("diff.editor")
+    textView.onMouseDown = { [weak self] event in
+      guard let self, markdown else { return false }
+      return styler.click(event)
+    }
+    styler.onLink = { [weak self] index in
+      guard let self, let buffer, let path = session?.path,
+            let target = buffer.markdownLink(offset: UInt32(index))
+      else { return false }
+      return MarkdownLink.open(target, from: path, in: self)
+    }
+    textView.setAccessibilityIdentifier("\(idPrefix).editor")
     textView.setAccessibilityLabel("Editor")
     scroll.documentView = textView
     scroll.hasVerticalScroller = true
@@ -121,6 +143,34 @@ final class FileEditorView: NSView, NSTextViewDelegate, NSMenuItemValidation {
   override func layout() {
     super.layout()
     textView.minSize = scroll.contentSize
+    if markdown {
+      let inset = max(28, floor((scroll.contentSize.width - MarkdownStyle.maxWidth) / 2))
+      if textView.textContainerInset.width != inset {
+        textView.textContainerInset = NSSize(width: inset, height: 22)
+      }
+    }
+  }
+
+  private func setMarkdown(_ on: Bool) {
+    guard on != markdown else { return }
+    markdown = on
+    layoutManager.markdown = on
+    layoutManager.delegate = on ? styler : nil
+    styler.reset()
+    textView.isHorizontallyResizable = !on
+    textView.textContainer?.widthTracksTextView = on
+    if on {
+      textView.textContainer?.containerSize = NSSize(width: scroll.contentSize.width, height: Self.huge)
+      textView.frame.size.width = scroll.contentSize.width
+      textView.textContainerInset = NSSize(width: 28, height: 22)
+      textView.defaultParagraphStyle = MarkdownStyle.paragraph
+    } else {
+      textView.textContainer?.containerSize = NSSize(width: Self.huge, height: Self.huge)
+      textView.textContainerInset = NSSize(width: 4, height: 4)
+      textView.defaultParagraphStyle = EditorStyle.paragraph
+    }
+    scroll.hasHorizontalScroller = !on
+    needsLayout = true
   }
 
   override func viewDidChangeEffectiveAppearance() {
@@ -160,12 +210,13 @@ final class FileEditorView: NSView, NSTextViewDelegate, NSMenuItemValidation {
       session = next
       comment = commentStyle(path: next.path)
       next.onEdit = { [weak self] range, delta in self?.edited(range, delta: delta) }
+      setMarkdown(next.markdown)
       textView.layoutManager?.replaceTextStorage(next.storage)
-      textView.typingAttributes = EditorStyle.attributes
+      textView.typingAttributes = next.markdown ? MarkdownStyle.base : EditorStyle.attributes
       changes = [:]
       deletions = []
       linesChanged()
-      load(next)
+      load(next, started: started)
     }
     window?.layoutIfNeeded()
     textView.minSize = scroll.contentSize
@@ -183,12 +234,49 @@ final class FileEditorView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     guard let started else { return }
     displayIfNeeded()
     if EditMetrics.enabled {
-      report("edit-start-ms=\(Timing.preciseMs(since: started)) lines=\(next.lineCount)")
+      report("edit-start-ms=\(Timing.preciseMs(since: started)) lines=\(next.lineCount) markdown=\(markdown)")
     }
+  }
+
+  func reveal(line: Int) {
+    guard let session else { return }
+    attach(session, line: line, started: nil)
+  }
+
+  var canToggleMarkdown: Bool {
+    session?.canLive == true
+  }
+
+  func toggleMarkdown() {
+    guard let session, session.canLive else { return }
+    let selection = textView.selectedRange()
+    let anchor = visibleRange().location
+    session.setMarkdown(!session.markdown)
+    detach()
+    shownLines = 0
+    attach(session, line: nil, started: nil)
+    textView.setSelectedRange(selection)
+    scrollAnchor = anchor
+    scrollToAnchor()
+    highlightVisible()
+    report("quick-markdown live=\(session.markdown ? 1 : 0) line=\(caretLine)")
+  }
+
+  private func scrollToAnchor() {
+    guard let anchor = scrollAnchor, let manager = textView.layoutManager else { return }
+    let location = min(anchor, max(0, source.length - 1))
+    manager.ensureLayout(forCharacterRange: NSRange(location: 0, length: min(source.length, location + 1)))
+    let glyph = manager.glyphIndexForCharacter(at: location)
+    let rect = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+    let limit = max(0, textView.frame.height - scroll.contentSize.height)
+    let y = min(limit, rect.minY + textView.textContainerOrigin.y)
+    scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
+    scroll.reflectScrolledClipView(scroll.contentView)
   }
 
   func detach() {
     guard let session else { return }
+    onHighlighted = nil
     gutter.stopRoll()
     textView.breakUndoCoalescing()
     loadTask?.cancel()
@@ -198,6 +286,7 @@ final class FileEditorView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     session.onEdit = nil
     self.session = nil
     buffer = nil
+    hasBase = false
     pending = []
     generation += 1
     reparseScheduled = false
@@ -205,12 +294,13 @@ final class FileEditorView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     resumeWaiters()
   }
 
-  private func load(_ session: EditSession) {
+  private func load(_ session: EditSession, started: ContinuousClock.Instant?) {
     let text = session.storage.string
     let path = session.path
+    let live = session.markdown
     loadTask = Task { [weak self] in
       let created = await Task.detached(priority: .userInitiated) {
-        EditBuffer(path: path, text: text)
+        live ? EditBuffer.markdown(text: text) : EditBuffer(path: path, text: text)
       }.value
       guard let self, !Task.isCancelled, self.session === session else { return }
       for edit in pending {
@@ -221,21 +311,43 @@ final class FileEditorView: NSView, NSTextViewDelegate, NSMenuItemValidation {
       buffer = created
       linesChanged()
       highlightVisible()
+      if scrollAnchor != nil {
+        scrollToAnchor()
+        scrollAnchor = nil
+        highlightVisible()
+      }
+      if let started, EditMetrics.enabled {
+        displayIfNeeded()
+        report("edit-styled-ms=\(Timing.preciseMs(since: started)) markdown=\(markdown)")
+      }
       if edited {
         scheduleReparse()
       }
-      let base = await loadBase?(path) ?? ""
-      guard !Task.isCancelled, self.buffer === created else { return }
-      created.setBase(text: base)
-      refreshBars()
+      await reloadBase()
     }
+  }
+
+  func reloadBase() async {
+    guard let loadBase, let session, let created = buffer else { return }
+    let found = await loadBase(session.path)
+    guard !Task.isCancelled, self.session === session, buffer === created else { return }
+    guard let base = found ?? (nilIsEmpty ? "" : nil) else {
+      hasBase = false
+      changes = [:]
+      deletions = []
+      gutter.needsDisplay = true
+      return
+    }
+    created.setBase(text: base)
+    hasBase = true
+    refreshBars()
   }
 
   private func linesChanged() {
     let lines = buffer.map { Int($0.lineCount()) } ?? session?.lineCount ?? 1
     guard lines != shownLines else { return }
     shownLines = lines
-    let width = EditorGutter.width(lines: lines)
+    let width = markdown ? EditorGutter.barGap : EditorGutter.width(lines: lines)
     if gutterWidth.constant != width {
       gutterWidth.constant = width
     }
@@ -252,7 +364,7 @@ final class FileEditorView: NSView, NSTextViewDelegate, NSMenuItemValidation {
   }
 
   private func refreshBars() {
-    guard let buffer else { return }
+    guard hasBase, let buffer else { return }
     let start = ContinuousClock.now
     barsTask = Task { [weak self] in
       let found = await Task.detached(priority: .userInitiated) { buffer.changedLines() }.value
@@ -272,6 +384,7 @@ final class FileEditorView: NSView, NSTextViewDelegate, NSMenuItemValidation {
       changes = next
       deletions = deleted
       gutter.needsDisplay = true
+      onBars?()
       if EditMetrics.enabled {
         let added = next.values.count { $0 == .added }
         report(
@@ -295,10 +408,17 @@ final class FileEditorView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     let rect = textView.visibleRect.offsetBy(dx: -origin.x, dy: -origin.y)
     let glyphs = manager.glyphRange(forBoundingRect: rect, in: container)
     var line = -1
+    let markdown = markdown
     manager.enumerateLineFragments(forGlyphRange: glyphs) { fragment, _, _, range, _ in
       let char = manager.characterIndexForGlyph(at: range.location)
-      guard char == 0 || text.character(at: char - 1) == 0x0A else { return }
-      line = line < 0 ? self.line(of: char) - 1 : line + 1
+      if markdown {
+        let next = self.line(of: char) - 1
+        guard next != line else { return }
+        line = next
+      } else {
+        guard char == 0 || text.character(at: char - 1) == 0x0A else { return }
+        line = line < 0 ? self.line(of: char) - 1 : line + 1
+      }
       let top = view.convert(NSPoint(x: 0, y: fragment.minY + origin.y), from: self.textView).y
       let roll = current.flatMap { $0.rows.contains(fragment.minY + origin.y) ? $0 : nil }
       self.drawLine(line, char: char, top: top, height: fragment.height, width: width, roll: roll, attributes: attributes)
@@ -337,7 +457,7 @@ final class FileEditorView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     }
     if let roll, rolling {
       drawRoll(from: line + 1 - roll.delta, to: line + 1, roll: roll, right: right, y: y, top: top, height: height, attributes: attributes)
-    } else {
+    } else if !markdown {
       let label = "\(line + 1)" as NSString
       let size = label.size(withAttributes: attributes)
       label.draw(at: NSPoint(x: right - size.width, y: y), withAttributes: attributes)
@@ -394,7 +514,9 @@ final class FileEditorView: NSView, NSTextViewDelegate, NSMenuItemValidation {
   }
 
   func checkGutter() -> String {
-    gutter.display()
+    if let rep = gutter.bitmapImageRepForCachingDisplay(in: gutter.bounds) {
+      gutter.cacheDisplay(in: gutter.bounds, to: rep)
+    }
     let text = source
     var line = 1
     var scanned = 0
@@ -510,9 +632,20 @@ final class FileEditorView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
   func highlightVisible() {
     guard let buffer, !isHiddenOrHasHiddenAncestor else { return }
+    if markdown {
+      if styler.styleVisible(buffer, visible: { visibleLines() }) {
+        gutter.needsDisplay = true
+      }
+      styler.caretMoved()
+      return
+    }
     let range = visibleLines()
     for piece in pieces(range) {
       paint(piece, buffer.highlights(start: UInt32(piece.location), length: UInt32(piece.length)))
+    }
+    if comment != nil, let notify = onHighlighted {
+      onHighlighted = nil
+      notify()
     }
   }
 
@@ -617,6 +750,9 @@ final class FileEditorView: NSView, NSTextViewDelegate, NSMenuItemValidation {
   }
 
   func textDidChange(_ notification: Notification) {
+    if markdown {
+      styler.changed()
+    }
     reparse()
   }
 
@@ -631,6 +767,10 @@ final class FileEditorView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     reparsing = true
     let current = generation
     let visible = visibleLines()
+    if markdown {
+      restyle(buffer, visible: visible, current: current)
+      return
+    }
     let ranges = pieces(visible)
     Task { [weak self] in
       let result = await Task.detached(priority: .userInitiated) { () -> [(NSRange, [SyntaxToken])]? in
@@ -663,6 +803,66 @@ final class FileEditorView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     }
   }
 
+  private func restyle(_ buffer: EditBuffer, visible: NSRange, current: Int) {
+    Task { [weak self] in
+      let result = await Task.detached(priority: .userInitiated) { () -> (dirty: [NSRange], styled: [(NSRange, [MdRun])])? in
+        guard let dirty = buffer.reparse() else { return nil }
+        var styled: [(NSRange, [MdRun])] = []
+        let ranges = dirty.map { NSRange(location: Int($0.start), length: Int($0.length)) }
+        for range in ranges {
+          let clip = range.length == 0 ? range : NSIntersectionRange(range, visible)
+          if range.length == 0 {
+            guard NSLocationInRange(range.location, visible) else { continue }
+          } else {
+            guard clip.length > 0 else { continue }
+          }
+          let first = buffer.lineStart(line: buffer.lineOf(offset: UInt32(clip.location)))
+          let last = buffer.lineOf(offset: UInt32(NSMaxRange(clip) - (clip.length > 0 ? 1 : 0)))
+          let end = buffer.lineStart(line: last + 1)
+          let piece = NSRange(location: Int(first), length: Int(end - first))
+          guard let runs = buffer.markdownRuns(start: first, length: UInt32(piece.length)) else { return nil }
+          styled.append((piece, runs))
+        }
+        return (ranges, styled)
+      }.value
+      guard let self else { return }
+      reparsing = false
+      guard self.buffer === buffer else {
+        resumeWaiters()
+        return
+      }
+      if current == generation, let result {
+        let applying = ContinuousClock.now
+        defer {
+          if EditMetrics.enabled {
+            report(String(format: "md-restyle-apply-ms=%.3f", EditMetrics.ms(since: applying)))
+          }
+        }
+        for range in result.dirty {
+          styler.markStale(range)
+        }
+        buffer.markdownAckDirty()
+        for (range, runs) in result.styled {
+          styler.apply(range, runs)
+        }
+        _ = styler.styleVisible(buffer) { visibleLines() }
+        gutter.needsDisplay = true
+      } else {
+        reparseAgain = true
+        if EditMetrics.enabled {
+          report("md-restyle-dropped generation=\(current)/\(generation)")
+        }
+      }
+      if reparseAgain {
+        reparseAgain = false
+        reparseScheduled = true
+        reparse()
+        return
+      }
+      resumeWaiters()
+    }
+  }
+
   private func resumeWaiters() {
     let waiters = appliedWaiters
     appliedWaiters.removeAll()
@@ -682,13 +882,29 @@ final class FileEditorView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
   func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
     guard let replacementString else { return true }
+    if markdown {
+      styler.willChange(affectedCharRange, replacementString)
+    }
     let clean = EditFormat.normalizedBreaks(replacementString)
     guard clean != replacementString else { return true }
     textView.insertText(clean, replacementRange: affectedCharRange)
     return false
   }
 
+  func textViewDidChangeSelection(_ notification: Notification) {
+    guard markdown else { return }
+    styler.caretMoved()
+  }
+
   func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+    if markdown {
+      switch commandSelector {
+      case #selector(NSResponder.insertNewline(_:)): return styler.newline(buffer)
+      case #selector(NSResponder.insertTab(_:)): return styler.indent(back: false, buffer)
+      case #selector(NSResponder.insertBacktab(_:)): return styler.indent(back: true, buffer)
+      default: break
+      }
+    }
     guard commandSelector == #selector(NSResponder.cancelOperation(_:)) else { return false }
     if scroll.isFindBarVisible {
       finder(.hideFindInterface)
@@ -848,13 +1064,17 @@ final class FileEditorView: NSView, NSTextViewDelegate, NSMenuItemValidation {
       .replacingOccurrences(of: "\\b", with: "\u{8}")
       .replacingOccurrences(of: "\\h", with: "\u{1}")
       .replacingOccurrences(of: "\\r", with: "\r")
+      .replacingOccurrences(of: "\\t", with: "\t")
+      .replacingOccurrences(of: "\\u", with: "\u{2}")
     for key in keys {
       if gapMs > 0 {
         try? await Task.sleep(for: .milliseconds(gapMs))
       }
       let start = ContinuousClock.now
       switch key {
-      case "\n": textView.insertNewline(nil)
+      case "\n": textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+      case "\t": textView.doCommand(by: #selector(NSResponder.insertTab(_:)))
+      case "\u{2}": textView.doCommand(by: #selector(NSResponder.insertBacktab(_:)))
       case "\u{8}": textView.deleteBackward(nil)
       case "\u{1}": textView.moveToBeginningOfLine(nil)
       case "\u{5}": textView.moveToEndOfLine(nil)
@@ -865,8 +1085,9 @@ final class FileEditorView: NSView, NSTextViewDelegate, NSMenuItemValidation {
       await highlighted()
       textView.displayIfNeeded()
       if EditMetrics.enabled {
-        report(String(format: "edit-keystroke-ms=%.3f", main))
-        report(String(format: "edit-highlight-ms=%.3f", EditMetrics.ms(since: start)))
+        let kind = key == "\n" ? "enter" : "char"
+        report(String(format: "edit-keystroke-ms=%.3f key=%@", main, kind))
+        report(String(format: "edit-highlight-ms=%.3f key=%@", EditMetrics.ms(since: start), kind))
       }
     }
     textView.breakUndoCoalescing()
@@ -885,6 +1106,91 @@ final class FileEditorView: NSView, NSTextViewDelegate, NSMenuItemValidation {
       NSApp.postEvent(event, atStart: false)
     }
     try? await Task.sleep(for: .milliseconds(20))
+  }
+
+  var hasCommentStyle: Bool {
+    comment != nil
+  }
+
+  func styleDump() -> String {
+    guard EditMetrics.enabled, let storage = textView.textStorage else { return "" }
+    if let container = textView.textContainer {
+      textView.layoutManager?.ensureLayout(forBoundingRect: textView.visibleRect, in: container)
+    }
+    let text = source
+    let visible = visibleLines()
+    var out = ""
+    var at = visible.location
+    var number = line(of: at)
+    while at < NSMaxRange(visible), at < text.length {
+      let range = text.lineRange(for: NSRange(location: at, length: 0))
+      let attributes = storage.attributes(at: range.location, effectiveRange: nil)
+      let font = attributes[.font] as? NSFont
+      let name = font?.fontName ?? "-"
+      let size = font?.pointSize ?? 0
+      let code = attributes[.mdCodeBlock] != nil ? 1 : 0
+      let stale = attributes[.mdStale] != nil ? 1 : 0
+      let quote = attributes[.mdQuote].map { $0 as? Int ?? 1 } ?? 0
+      out += "\(number) font=\(name) size=\(size) code=\(code) stale=\(stale) quote=\(quote)\n"
+      at = NSMaxRange(range)
+      number += 1
+    }
+    return out
+  }
+
+  func burst(_ text: String, gapMs: Int = 0) async {
+    guard EditMetrics.enabled else { return }
+    await highlighted()
+    for key in text.replacingOccurrences(of: "\\n", with: "\n") {
+      let start = ContinuousClock.now
+      textView.insertText(String(key), replacementRange: textView.selectedRange())
+      textView.displayIfNeeded()
+      report(String(format: "edit-keystroke-ms=%.3f key=burst", EditMetrics.ms(since: start)))
+      if gapMs > 0 {
+        try? await Task.sleep(for: .milliseconds(gapMs))
+      }
+    }
+    await highlighted()
+  }
+
+  func clickTask(line: Int, link: Bool = false) -> Bool {
+    guard EditMetrics.enabled, let window, let storage = textView.textStorage,
+          let manager = textView.layoutManager, let container = textView.textContainer
+    else { return false }
+    let start = offset(ofLine: line)
+    let range = source.lineRange(for: NSRange(location: start, length: 0))
+    var task: NSRange?
+    storage.enumerateAttribute(link ? .mdLink : .mdTask, in: range) { value, found, stop in
+      guard value != nil else { return }
+      task = found
+      stop.pointee = true
+    }
+    guard let task else { return false }
+    let before = source.substring(with: task)
+    let glyphs = manager.glyphRange(forCharacterRange: task, actualCharacterRange: nil)
+    let rect = manager.boundingRect(forGlyphRange: glyphs, in: container)
+    let origin = textView.textContainerOrigin
+    let point = textView.convert(NSPoint(x: rect.midX + origin.x, y: rect.midY + origin.y), to: nil)
+    for type in [NSEvent.EventType.leftMouseUp, .leftMouseDown] {
+      let event = NSEvent.mouseEvent(
+        with: type,
+        location: point,
+        modifierFlags: link ? .command : [],
+        timestamp: ProcessInfo.processInfo.systemUptime,
+        windowNumber: window.windowNumber,
+        context: nil,
+        eventNumber: 0,
+        clickCount: 1,
+        pressure: 1
+      )
+      guard let event else { return false }
+      if type == .leftMouseUp {
+        NSApp.postEvent(event, atStart: false)
+      } else {
+        textView.mouseDown(with: event)
+      }
+    }
+    return source.substring(with: task) != before
   }
 
   func highlightsAreFresh() async -> Bool {
@@ -936,7 +1242,8 @@ final class EditorGutter: NSView {
 
   var current: Roll? {
     guard link != nil else { return nil }
-    let t = min(1, max(0, (CACurrentMediaTime() - rollStart) / Self.duration))
+    let t = max(0, (CACurrentMediaTime() - rollStart) / Self.duration)
+    guard t < 1 else { return nil }
     let eased = 1 - pow(1 - t, 3)
     return Roll(line: rollLine, delta: rollDelta, progress: CGFloat(eased), rows: rollRows)
   }
@@ -979,11 +1286,11 @@ final class EditorGutter: NSView {
     return ceil(CGFloat(digits) * DiffMetrics.numberCharWidth) + 14 + barGap
   }
 
-  override init(frame: NSRect) {
-    super.init(frame: frame)
+  init(idPrefix: String) {
+    super.init(frame: .zero)
     setAccessibilityElement(true)
     setAccessibilityRole(.group)
-    setAccessibilityIdentifier("diff.editorGutter")
+    setAccessibilityIdentifier("\(idPrefix).editorGutter")
     setAccessibilityLabel("Line numbers")
   }
 
@@ -1004,6 +1311,15 @@ final class EditorGutter: NSView {
 
 @MainActor
 final class EditorTextView: NSTextView {
+  var onMouseDown: ((NSEvent) -> Bool)?
+
+  override func mouseDown(with event: NSEvent) {
+    if onMouseDown?(event) == true {
+      return
+    }
+    super.mouseDown(with: event)
+  }
+
   override func performTextFinderAction(_ sender: Any?) {
     let show = (sender as? NSValidatedUserInterfaceItem)?.tag == NSTextFinder.Action.showFindInterface.rawValue
     let range = selectedRange()

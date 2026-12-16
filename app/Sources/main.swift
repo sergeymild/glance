@@ -9,7 +9,9 @@ if let error = LaunchArgs.current.parseError {
   exit(2)
 }
 
-Prefetch.shared.start()
+if LaunchArgs.current.edits.isEmpty {
+  Prefetch.shared.start()
+}
 
 let app = NSApplication.shared
 let delegate = AppDelegate()

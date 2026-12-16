@@ -1,0 +1,79 @@
+#!/bin/bash
+
+usage() {
+  cat <<'USAGE'
+usage: glance [<file>[:N] ...]
+       glance --help
+
+Opens each file in a Glance quick-edit window. Without arguments starts Glance.
+
+environment:
+  GLANCE_APP         Glance.app to start (default: the bundle this script lives in)
+  GLANCE_OPEN_FLAGS  extra flags for open
+  GLANCE_ARGS        extra arguments for Glance
+USAGE
+}
+
+if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
+  usage
+  exit 0
+fi
+
+if [ -z "${GLANCE_APP:-}" ]; then
+  self="$0"
+  while [ -L "$self" ]; do
+    dir="$(cd -P "$(dirname "$self")" && pwd)"
+    self="$(readlink "$self")"
+    case "$self" in
+      /*) ;;
+      *) self="$dir/$self" ;;
+    esac
+  done
+  dir="$(cd -P "$(dirname "$self")" && pwd)"
+  GLANCE_APP="$(dirname "$(dirname "$dir")")"
+fi
+
+edits=()
+options=1
+for arg in "$@"; do
+  if [ "$options" = 1 ]; then
+    case "$arg" in
+      --) options=0; continue ;;
+      -*)
+        echo "glance: unknown option $arg" >&2
+        exit 64
+        ;;
+    esac
+  fi
+  case "$arg" in
+    /*) path="$arg" ;;
+    *) path="$PWD/$arg" ;;
+  esac
+  target="$path"
+  if [ ! -e "$target" ]; then
+    case "$target" in
+      *:*)
+        tail="${target##*:}"
+        case "$tail" in
+          ""|*[!0-9]*) ;;
+          *[1-9]*) target="${target%:*}" ;;
+        esac
+        ;;
+    esac
+  fi
+  if [ -d "$target" ]; then
+    echo "glance: $arg is a folder" >&2
+    exit 2
+  fi
+  if [ ! -e "$target" ] && [ ! -d "$(dirname "$target")" ]; then
+    echo "glance: the folder of $arg does not exist" >&2
+    exit 1
+  fi
+  edits+=(--edit "$path")
+done
+
+if [ "${#edits[@]}" = 0 ]; then
+  exec open -a "$GLANCE_APP" ${GLANCE_OPEN_FLAGS:-} --args ${GLANCE_ARGS:-}
+fi
+
+exec open -n -a "$GLANCE_APP" ${GLANCE_OPEN_FLAGS:-} --args ${GLANCE_ARGS:-} "${edits[@]}"

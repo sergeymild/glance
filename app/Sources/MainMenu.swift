@@ -120,6 +120,7 @@ enum MainMenu {
     )
     menu.addItem(.separator())
     menu.addItem(item("Show Full File", #selector(AppDelegate.toggleFullFile), "f", [.command, .option], target: target))
+    menu.addItem(item("Show Markdown Source", #selector(AppDelegate.toggleMarkdown), "m", [.command, .shift], target: target))
     menu.addItem(.separator())
     menu.addItem(AppearanceMenu.shared.item())
     for themeItem in ThemeMenu.shared.items() {

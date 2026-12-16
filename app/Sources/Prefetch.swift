@@ -126,6 +126,20 @@ final class Prefetch: Sendable {
       return result
     }
     slot.withLock { $0 = Slot(path: path, task: task) }
+    report("prefetch-started")
+  }
+
+  var isActive: Bool {
+    slot.withLock { $0 != nil }
+  }
+
+  func discard() {
+    let dropped = slot.withLock { slot in
+      defer { slot = nil }
+      return slot != nil
+    }
+    guard dropped else { return }
+    report("prefetch-discarded")
   }
 
   func take(_ path: String) -> Taken? {

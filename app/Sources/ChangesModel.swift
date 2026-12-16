@@ -22,6 +22,7 @@ final class ChangesModel {
   @ObservationIgnored var onFilesChanged: (@MainActor () -> Void)?
   @ObservationIgnored var onRefused: (@MainActor () -> Void)?
   @ObservationIgnored var onWrite: (@MainActor () -> Void)?
+  @ObservationIgnored var editorWindow: (@MainActor () -> NSWindow?)?
   @ObservationIgnored var caretLine: (@MainActor () -> Int?)?
   @ObservationIgnored var visibleLine: (@MainActor () -> Int?)?
   @ObservationIgnored private(set) var editLine: Int?
@@ -226,28 +227,13 @@ final class ChangesModel {
   }
 
   private func confirmDiscard(_ session: EditSession, _ error: any Error) async -> Bool {
-    let alert = NSAlert()
-    alert.messageText = "Couldn't save \((session.path as NSString).lastPathComponent)"
-    alert.informativeText = error.localizedDescription
-    alert.addButton(withTitle: "Stay").setAccessibilityIdentifier("diff.saveError.stay")
-    let discard = alert.addButton(withTitle: "Discard Changes")
-    discard.setAccessibilityIdentifier("diff.saveError.discard")
-    discard.hasDestructiveAction = true
-    return await present(alert) == .alertSecondButtonReturn
-  }
-
-  private func present(_ alert: NSAlert) async -> NSApplication.ModalResponse {
-    if let window = Self.alertWindow {
-      return await alert.beginSheetModal(for: window)
-    }
-    return alert.runModal()
-  }
-
-  @discardableResult
-  private static func tag(_ button: NSButton, _ id: String) -> NSButton {
-    button.setAccessibilityIdentifier(id)
-    button.cell?.setAccessibilityIdentifier(id)
-    return button
+    let choice = await EditAlerts.saveError(
+      window: editorWindow?(),
+      name: (session.path as NSString).lastPathComponent,
+      message: error.localizedDescription,
+      prefix: "diff.saveError"
+    )
+    return choice == .discard
   }
 
   private static func problem(_ error: any Error) -> Disk? {
@@ -272,36 +258,29 @@ final class ChangesModel {
   private func ask(_ session: EditSession, _ problem: Disk) async -> Bool {
     let name = (session.path as NSString).lastPathComponent
     report("edit-conflict path=\(session.path) disk=\(problem == .deleted ? "deleted" : "changed")")
-    let alert = NSAlert()
+    let window = editorWindow?()
+    let choice: ConflictChoice
     if problem == .deleted {
-      alert.messageText = "File was deleted"
-      alert.informativeText = "\(name) was deleted on disk while you were editing it."
-      Self.tag(alert.addButton(withTitle: "Recreate with My Edits"), "diff.deleted.recreate")
-      let discard = alert.addButton(withTitle: "Discard Edits")
-      Self.tag(discard, "diff.deleted.discard")
-      discard.hasDestructiveAction = true
+      switch await EditAlerts.deleted(window: window, name: name, prefix: "diff.deleted") {
+      case .recreate: choice = .keepMine
+      case .discard: choice = .useDisk
+      case nil: choice = .cancel
+      }
     } else {
-      alert.messageText = "\(name) changed on disk."
-      alert.informativeText = "Keep your edits and overwrite the file, or drop them and use the version on disk."
-      Self.tag(alert.addButton(withTitle: "Keep My Version"), "diff.conflict.keepMine")
-      let disk = alert.addButton(withTitle: "Use Disk Version")
-      Self.tag(disk, "diff.conflict.useDisk")
-      disk.hasDestructiveAction = true
-      Self.tag(alert.addButton(withTitle: "Cancel"), "diff.conflict.cancel")
+      choice = await EditAlerts.conflict(window: window, name: name, prefix: "diff.conflict")
     }
-    let response = await present(alert)
     guard self.session === session else { return true }
-    switch response {
-    case .alertFirstButtonReturn:
+    switch choice {
+    case .keepMine:
       report("edit-conflict-kept path=\(session.path)")
       guard case .failure(let error) = await write(session, force: true) else { return true }
       guard await confirmDiscard(session, error) else { return false }
       discard(session)
       return true
-    case .alertSecondButtonReturn:
+    case .useDisk:
       discard(session)
       return true
-    default:
+    case .cancel:
       report("edit-conflict-cancelled path=\(session.path)")
       return false
     }
@@ -322,10 +301,6 @@ final class ChangesModel {
     }
     lastDiff = nil
     loadDiff()
-  }
-
-  private static var alertWindow: NSWindow? {
-    NSApp.mainWindow ?? NSApp.keyWindow ?? NSApp.windows.first(where: \.isVisible)
   }
 
   private func show(path: String?) {
@@ -699,14 +674,11 @@ final class ChangesModel {
         _ = await settle(session, problem)
         return
       }
-      let alert = NSAlert()
-      alert.messageText = "Couldn't save \((session.path as NSString).lastPathComponent)"
-      alert.informativeText = error.localizedDescription
-      if let window = Self.alertWindow {
-        alert.beginSheetModal(for: window, completionHandler: nil)
-      } else {
-        alert.runModal()
-      }
+      EditAlerts.saveFailed(
+        window: editorWindow?(),
+        name: (session.path as NSString).lastPathComponent,
+        message: error.localizedDescription
+      )
     }
     if saveAgain {
       saveAgain = false
@@ -770,7 +742,7 @@ final class ChangesModel {
     if doc.isBinary {
       return "Editing unavailable: binary file"
     }
-    if doc.tooLarge || doc.total > DiffDocument.maxFullFileLines {
+    if doc.tooLarge || doc.total > DiffDocument.maxFullFileLines && !LaunchArgs.current.editAnySize {
       return "File is too large to edit here"
     }
     if doc.rows.isEmpty {
@@ -778,19 +750,9 @@ final class ChangesModel {
     }
     guard let workdir else { return "Editing unavailable" }
     let url = URL(fileURLWithPath: workdir).appending(path: doc.path)
-    var info = stat()
-    guard lstat(url.path, &info) == 0 else { return "Editing unavailable: file is missing" }
-    switch info.st_mode & S_IFMT {
-    case S_IFREG: break
-    case S_IFLNK: return "Editing unavailable: file is a symlink"
-    default: return "Editing unavailable: not a regular file"
-    }
-    guard let data = try? Data(contentsOf: url) else { return "Editing unavailable: file can't be read" }
-    switch EditFormat.parse(data) {
-    case .success(let format):
-      return format.lines.contains { $0.utf16.count > DiffDocument.maxColumns } ? "Editing unavailable: line too long" : nil
-    case .failure(.notUTF8): return "Editing unavailable: file is not UTF-8"
-    case .failure(.unusualLineBreaks): return "Editing unavailable: unusual line breaks"
+    switch EditCheck.run(path: url.path, maxLines: DiffDocument.maxFullFileLines, maxBytes: nil) {
+    case .success: return nil
+    case .failure(let refusal): return refusal.editNote
     }
   }
 
@@ -806,5 +768,21 @@ final class ChangesModel {
       return message
     }
     return error.localizedDescription
+  }
+}
+
+private extension EditRefusal {
+  var editNote: String {
+    switch self {
+    case .missing, .noFolder: "Editing unavailable: file is missing"
+    case .symlink: "Editing unavailable: file is a symlink"
+    case .directory, .notRegular: "Editing unavailable: not a regular file"
+    case .unreadable, .noPermission: "Editing unavailable: file can't be read"
+    case .binary: "Editing unavailable: binary file"
+    case .notUTF8: "Editing unavailable: file is not UTF-8"
+    case .unusualLineBreaks: "Editing unavailable: unusual line breaks"
+    case .lineTooLong: "Editing unavailable: line too long"
+    case .tooLarge, .tooManyLines: "File is too large to edit here"
+    }
   }
 }

@@ -6,6 +6,7 @@ use similar::{capture_diff_slices_deadline, Algorithm, DiffOp};
 use tree_sitter::{InputEdit, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
 
 use crate::diff::split_lines;
+use crate::markdown::{self, Parsed};
 use crate::models::{SyntaxToken, TextRange, TokenKind};
 use crate::syntax;
 
@@ -21,6 +22,32 @@ pub struct LineChange {
     pub line: u32,
     pub count: u32,
     pub kind: LineChangeKind,
+}
+
+#[derive(uniffi::Record, Clone, Debug, PartialEq, Eq)]
+pub struct MdRun {
+    pub range: TextRange,
+    pub style: u32,
+    pub token: Option<TokenKind>,
+    pub pad: u32,
+}
+
+struct Md {
+    parsed: Parsed,
+    window: Option<(usize, usize, usize)>,
+    unread: Vec<(usize, usize)>,
+}
+
+fn merged(mut ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    ranges.sort_unstable();
+    let mut out: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+    for (a, b) in ranges {
+        match out.last_mut() {
+            Some(last) if a <= last.1 => last.1 = last.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    out
 }
 
 #[derive(Clone, Copy)]
@@ -39,6 +66,7 @@ struct State {
     kinds: Vec<Option<TokenKind>>,
     cursor: QueryCursor,
     base: String,
+    md: Option<Md>,
 }
 
 #[derive(uniffi::Object)]
@@ -85,7 +113,7 @@ fn push_lines(lines: &mut Vec<LineStart>, text: &str, byte: usize, unit: usize) 
     }
 }
 
-fn kinds_of(query: &Query) -> Vec<Option<TokenKind>> {
+pub(crate) fn kinds_of(query: &Query) -> Vec<Option<TokenKind>> {
     query
         .capture_names()
         .iter()
@@ -159,6 +187,20 @@ impl State {
         line.unit + utf16_len(&self.text[line.byte..byte])
     }
 
+    fn ranges_of(&self, changed: Vec<(usize, usize)>) -> Vec<TextRange> {
+        changed
+            .into_iter()
+            .map(|(a, b)| {
+                let a = self.unit_of(a.min(self.text.len()));
+                let b = self.unit_of(b.min(self.text.len()));
+                TextRange {
+                    start: a as u32,
+                    length: (b - a) as u32,
+                }
+            })
+            .collect()
+    }
+
     fn point_of(&self, byte: usize) -> Point {
         let row = self.line_of_byte(byte);
         Point {
@@ -198,6 +240,33 @@ impl State {
             new_end_position,
         };
         self.version += 1;
+        if let Some(md) = self.md.as_mut() {
+            md.unread = md
+                .unread
+                .iter()
+                .map(|&(a, b)| {
+                    if b <= start_byte {
+                        (a, b)
+                    } else if a >= old_end_byte {
+                        ((a as isize + byte_delta) as usize, (b as isize + byte_delta) as usize)
+                    } else {
+                        let end = if b > old_end_byte { (b as isize + byte_delta) as usize } else { new_end_byte };
+                        (a.min(start_byte), end.max(new_end_byte))
+                    }
+                })
+                .collect();
+            md.window = Some(match md.window {
+                None => (start_byte, old_end_byte, new_end_byte),
+                Some((lo, hi_old, hi_new)) => {
+                    let end = hi_new.max(old_end_byte);
+                    (
+                        lo.min(start_byte),
+                        hi_old + (end - hi_new),
+                        (end as isize + byte_delta) as usize,
+                    )
+                }
+            });
+        }
         if let Some(tree) = self.tree.as_mut() {
             tree.edit(&input);
             self.log.push((self.version, input));
@@ -308,11 +377,97 @@ impl EditBuffer {
             kinds,
             cursor: QueryCursor::new(),
             base: String::new(),
+            md: None,
         };
         Arc::new(EditBuffer {
             state: Mutex::new(state),
             parser: Mutex::new(parser),
         })
+    }
+
+    #[uniffi::constructor]
+    pub fn markdown(text: String) -> Arc<Self> {
+        let lines = index_lines(&text);
+        let parsed = markdown::parse(&text);
+        let state = State {
+            text,
+            lines,
+            tree: None,
+            version: 0,
+            log: Vec::new(),
+            query: None,
+            kinds: Vec::new(),
+            cursor: QueryCursor::new(),
+            base: String::new(),
+            md: Some(Md {
+                parsed,
+                window: None,
+                unread: Vec::new(),
+            }),
+        };
+        Arc::new(EditBuffer {
+            state: Mutex::new(state),
+            parser: Mutex::new(Parser::new()),
+        })
+    }
+
+    pub fn markdown_runs(&self, start: u32, length: u32) -> Option<Vec<MdRun>> {
+        let state = self.lock();
+        let md = state.md.as_ref()?;
+        if md.window.is_some() {
+            return None;
+        }
+        let from = state.byte_of(start as usize);
+        let to = state.byte_of((start + length) as usize);
+        let runs = md.parsed.runs(&state.text, from, to);
+        Some(
+            runs.into_iter()
+                .map(|r| {
+                    let a = state.unit_of(r.start);
+                    let b = state.unit_of(r.end);
+                    MdRun {
+                        range: TextRange {
+                            start: a as u32,
+                            length: (b - a) as u32,
+                        },
+                        style: r.style,
+                        token: r.token,
+                        pad: r.pad,
+                    }
+                })
+                .collect(),
+        )
+    }
+
+    pub fn markdown_link(&self, offset: u32) -> Option<String> {
+        let state = self.lock();
+        let md = state.md.as_ref()?;
+        let at = state.byte_of(offset as usize);
+        markdown::link_target(&state.text, at, &md.parsed, md.window.is_some())
+    }
+
+    pub fn markdown_heading_line(&self, anchor: String) -> Option<u32> {
+        let state = self.lock();
+        markdown::heading_line(&state.text, &anchor)
+    }
+
+    pub fn markdown_ack_dirty(&self) {
+        if let Some(md) = self.lock().md.as_mut() {
+            md.unread.clear();
+        }
+    }
+
+    pub fn markdown_anchor(&self, offset: u32) -> u32 {
+        let state = self.lock();
+        let Some(md) = state.md.as_ref() else { return 0 };
+        let mut limit = state.byte_of(offset as usize);
+        if let Some((lo, _, _)) = md.window {
+            limit = limit.min(lo);
+        }
+        let known = md.parsed.blocks.partition_point(|b| b.0 <= limit);
+        let Some(block) = known.checked_sub(1).map(|i| md.parsed.blocks[i]) else { return 0 };
+        let at = state.text[..block.0.min(state.text.len())].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        state.unit_of(at) as u32
     }
 
     pub fn edit(&self, start: u32, length: u32, text: String) -> Vec<TextRange> {
@@ -338,6 +493,9 @@ impl EditBuffer {
     }
 
     pub fn reparse(&self) -> Option<Vec<TextRange>> {
+        if self.lock().md.is_some() {
+            return self.reparse_markdown();
+        }
         let (text, lines, old, version) = {
             let state = self.lock();
             state.query?;
@@ -436,6 +594,39 @@ impl EditBuffer {
 }
 
 impl EditBuffer {
+    fn reparse_markdown(&self) -> Option<Vec<TextRange>> {
+        let (text, version, window) = {
+            let mut guard = self.lock();
+            let state = &mut *guard;
+            let md = state.md.as_mut()?;
+            let Some(window) = md.window else {
+                let unread = md.unread.clone();
+                return Some(state.ranges_of(unread));
+            };
+            if let Some(changed) = md.parsed.patch(&state.text, window) {
+                md.window = None;
+                md.unread.extend(changed);
+                md.unread = merged(std::mem::take(&mut md.unread));
+                let unread = md.unread.clone();
+                return Some(state.ranges_of(unread));
+            }
+            (state.text.clone(), state.version, window)
+        };
+        let parsed = markdown::parse(&text);
+        let mut state = self.lock();
+        if state.version != version {
+            return None;
+        }
+        let md = state.md.as_mut()?;
+        let changed = markdown::changed_marks(&md.parsed.marks, &parsed.marks, window);
+        md.parsed = parsed;
+        md.window = None;
+        md.unread.extend(changed);
+        md.unread = merged(std::mem::take(&mut md.unread));
+        let unread = md.unread.clone();
+        Some(state.ranges_of(unread))
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -629,6 +820,148 @@ mod tests {
         assert_eq!(changes.len(), 2);
         assert_eq!(changes[0].kind, LineChangeKind::Modified);
         assert_eq!(changes[1].kind, LineChangeKind::Added);
+    }
+
+    #[test]
+    fn markdown_incremental_matches_fresh() {
+        let text = "# Title\n\nSome **bold** and `code`.\n\n- [ ] task\n- item é\n\n```ts\nconst a = 1\n```\n";
+        let buffer = EditBuffer::markdown(text.into());
+        let edits: [(u32, u32, &str); 5] = [(9, 0, "x"), (0, 1, "##"), (40, 0, "\n```\n"), (20, 2, ""), (2, 0, "*")];
+        for (start, length, inserted) in edits {
+            buffer.edit_deferred(start, length, inserted.to_string());
+            assert!(buffer.markdown_runs(0, 5).is_none());
+            let dirty = buffer.reparse().unwrap();
+            assert!(!dirty.is_empty());
+            let now = buffer.text();
+            let units = now.encode_utf16().count() as u32;
+            assert_eq!(
+                buffer.markdown_runs(0, units),
+                EditBuffer::markdown(now.clone()).markdown_runs(0, units)
+            );
+        }
+    }
+
+    #[test]
+    fn markdown_dirty_covers_fence() {
+        let text = "a\n\nb **c**\n\nd *e*\n";
+        let buffer = EditBuffer::markdown(text.into());
+        buffer.edit_deferred(0, 0, "```\n".into());
+        let dirty = buffer.reparse().unwrap();
+        let end = dirty.iter().map(|r| r.start + r.length).max().unwrap();
+        assert!(end as usize >= buffer.text().len() - 2, "{dirty:?}");
+        buffer.markdown_ack_dirty();
+        buffer.edit_deferred(14, 0, "x".into());
+        let dirty = buffer.reparse().unwrap();
+        assert!(dirty.iter().all(|r| r.start + r.length <= 20), "{dirty:?}");
+    }
+
+    #[test]
+    fn markdown_unread_dirty_survives_until_acked() {
+        let text = "a\n\nb **c**\n\nd *e*\n\nf `g`\n";
+        let buffer = EditBuffer::markdown(text.into());
+        buffer.edit_deferred(3, 0, "x".into());
+        let first = buffer.reparse().unwrap();
+        assert!(!first.is_empty());
+        buffer.edit_deferred(0, 0, "yy\n".into());
+        let second = buffer.reparse().unwrap();
+        for r in &first {
+            assert!(
+                second.iter().any(|n| n.start <= r.start + 3 && n.start + n.length >= r.start + r.length + 3),
+                "{first:?} -> {second:?}"
+            );
+        }
+        buffer.markdown_ack_dirty();
+        assert!(buffer.reparse().unwrap().is_empty());
+    }
+
+    #[test]
+    fn markdown_heading_line_of_a_buffer() {
+        let buffer = EditBuffer::markdown("# One\n\n## Two\n".into());
+        assert_eq!(buffer.markdown_heading_line("two".into()), Some(3));
+        buffer.edit_deferred(0, 0, "intro\n\n".into());
+        assert_eq!(buffer.markdown_heading_line("two".into()), Some(5));
+    }
+
+    #[test]
+    fn markdown_anchor_is_a_block_start() {
+        let text = "# One\n\npara\n\n```\ncode\n\nmore\n```\n\nlast\n";
+        let buffer = EditBuffer::markdown(text.into());
+        assert_eq!(buffer.markdown_anchor(0), 0);
+        assert_eq!(buffer.markdown_anchor(10), 7);
+        assert_eq!(buffer.markdown_anchor(20), 13);
+        assert_eq!(buffer.markdown_anchor(35), 33);
+        buffer.edit_deferred(20, 0, "zz".into());
+        assert_eq!(buffer.markdown_anchor(35), 13);
+        buffer.reparse().unwrap();
+        assert_eq!(buffer.markdown_anchor(37), 35);
+    }
+
+    fn markdown_doc(lines: usize) -> String {
+        let mut text = String::new();
+        let mut i = 0;
+        while text.matches('\n').count() < lines {
+            text.push_str(&format!(
+                "## Section {i}\n\nPlain **bold** and *italic* with `code` and a [link](https://example.com/{i}) or [ref][r{i}].\nSecond line of the paragraph {i}.\n\n- bullet one\n- [ ] open task {i}\n  - nested [x] item\n1. numbered one\n2. numbered two\n\n> quoted text {i}\n> > nested quote\n\n```swift\nlet value{i} = {i}\nprint(value{i})\n```\n\n| Name | Value |\n| --- | --- |\n| a{i} | {i} |\n\n[r{i}]: https://example.com/ref/{i}\n\n"
+            ));
+            i += 1;
+        }
+        text
+    }
+
+    #[test]
+    fn markdown_reparse_stays_local() {
+        let mut medians = Vec::new();
+        for lines in [200, 5_000, 50_000] {
+            let text = markdown_doc(lines);
+            let mut edit = Vec::new();
+            for _ in 0..9 {
+                let buffer = EditBuffer::markdown(text.clone());
+                let line = buffer.line_count() / 2;
+                let at = buffer.line_start(line);
+                let span = buffer.line_start(line + 60) - at;
+                let t = Instant::now();
+                buffer.edit_deferred(at, 0, "x".into());
+                let dirty = buffer.reparse().unwrap();
+                edit.push(t.elapsed());
+                assert!(dirty.iter().map(|r| r.length).sum::<u32>() < 200, "{lines}: {dirty:?}");
+                assert!(!buffer.markdown_runs(at, span).unwrap().is_empty());
+            }
+            edit.sort();
+            println!("{lines} lines: reparse {:?}", edit[4]);
+            medians.push(edit[4]);
+        }
+        assert!(medians[2] < Duration::from_millis(30), "{medians:?}");
+    }
+
+    #[test]
+    #[ignore]
+    fn markdown_memory() {
+        let text = markdown_doc(50_000);
+        let footprint = || {
+            let mut info: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
+            unsafe {
+                libc::proc_pid_rusage(
+                    libc::getpid(),
+                    libc::RUSAGE_INFO_V2,
+                    &mut info as *mut _ as *mut libc::rusage_info_t,
+                )
+            };
+            info.ri_phys_footprint / 1_048_576
+        };
+        let start = footprint();
+        for _ in 0..20 {
+            let n = pulldown_cmark::Parser::new_ext(&text, pulldown_cmark::Options::empty()).count();
+            assert!(n > 0);
+        }
+        println!("pulldown x20: {start} -> {} MB", footprint());
+        let buffer = EditBuffer::markdown(text);
+        let at = buffer.line_start(25013);
+        let start = footprint();
+        for k in 0..20 {
+            buffer.edit_deferred(at + k, 0, "x".into());
+            buffer.reparse().unwrap();
+        }
+        println!("reparse x20: {start} -> {} MB", footprint());
     }
 
     #[test]

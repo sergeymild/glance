@@ -36,7 +36,7 @@ enum UICapture {
     await Task.yield()
     let args = LaunchArgs.current
     let windows = NSApp.windows.filter { $0.isVisible }
-    guard let main = windows.first(where: { $0.canBecomeMain }) else { return }
+    guard let main = target(in: windows) else { return }
     let popovers = windows.filter { $0 !== main && !$0.canBecomeMain && $0.className.contains("Popover") }
     let snapshotPath = prefix.map { "\($0).png" } ?? args.snapshot
     let axPath = prefix.map { "\($0).ax.txt" } ?? args.dumpAx
@@ -56,9 +56,15 @@ enum UICapture {
     }
   }
 
+  private static func target(in windows: [NSWindow]) -> NSWindow? {
+    windows.first { $0 is MainWindow }
+      ?? QuickEdit.target?.window.flatMap { window in windows.first { $0 === window } }
+      ?? windows.first { $0.canBecomeMain }
+  }
+
   private static func run(_ args: LaunchArgs) {
     let windows = NSApp.windows.filter { $0.isVisible }
-    guard let main = windows.first(where: { $0.canBecomeMain }) else { return }
+    guard let main = target(in: windows) else { return }
     let popovers = windows.filter { $0 !== main && !$0.canBecomeMain && $0.className.contains("Popover") }
     for popover in popovers {
       report("popover-window-id=\(popover.windowNumber)")

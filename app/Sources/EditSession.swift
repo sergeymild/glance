@@ -60,6 +60,8 @@ final class EditSession: NSObject, NSTextStorageDelegate {
   let url: URL
   let storage: NSTextStorage
   let history = UndoManager()
+  let canLive: Bool
+  private(set) var markdown: Bool
   var onEdit: ((NSRange, Int) -> Void)?
   private(set) var baseline: Baseline
   private(set) var version = 0
@@ -69,6 +71,7 @@ final class EditSession: NSObject, NSTextStorageDelegate {
   private var eols: [EOL]
   private let bom: Bool
   private var touched: (start: Int, tail: Int)?
+  private(set) var onDisk = true
 
   var format: EditFormat {
     if parts.last == "" {
@@ -81,14 +84,16 @@ final class EditSession: NSObject, NSTextStorageDelegate {
     parts.count
   }
 
-  private init(path: String, url: URL, format: EditFormat, data: Data, permissions: Int?) {
+  private init(path: String, url: URL, format: EditFormat, data: Data, permissions: Int?, live: Bool) {
     self.path = path
     self.url = url
     bom = format.bom
     parts = format.trailingNewline ? format.lines + [""] : format.lines
     eols = format.eols
     let text = parts.joined(separator: "\n")
-    storage = NSTextStorage(string: text, attributes: EditorStyle.attributes)
+    canLive = live && MarkdownLive.applies(to: path)
+    markdown = canLive
+    storage = NSTextStorage(string: text, attributes: markdown ? MarkdownStyle.stale : EditorStyle.attributes)
     baseline = Baseline(
       format: format,
       text: text as NSString,
@@ -99,15 +104,37 @@ final class EditSession: NSObject, NSTextStorageDelegate {
     storage.delegate = self
   }
 
-  static func start(url: URL, path: String, hunks: [Hunk]) -> EditSession? {
-    guard
-      let data = try? Data(contentsOf: url),
-      case .success(let format) = EditFormat.parse(data),
-      matches(hunks, lines: format.lines)
-    else { return nil }
+  static func startNew(url: URL, path: String, live: Bool = false) -> EditSession {
+    let session = EditSession(
+      path: path,
+      url: url,
+      format: EditFormat(lines: [], eols: [], bom: false),
+      data: Data(),
+      permissions: nil,
+      live: live
+    )
+    session.onDisk = false
+    return session
+  }
+
+  static func start(url: URL, path: String, hunks: [Hunk], loaded: EditCheck.Loaded? = nil, live: Bool = false) -> EditSession? {
+    let data: Data
+    let format: EditFormat
+    if let loaded {
+      data = loaded.data
+      format = loaded.format
+    } else {
+      guard
+        let read = try? Data(contentsOf: url),
+        case .success(let parsed) = EditFormat.parse(read)
+      else { return nil }
+      data = read
+      format = parsed
+    }
+    guard matches(hunks, lines: format.lines) else { return nil }
     let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
     let permissions = (attributes?[.posixPermissions] as? NSNumber)?.intValue
-    return EditSession(path: path, url: url, format: format, data: data, permissions: permissions)
+    return EditSession(path: path, url: url, format: format, data: data, permissions: permissions, live: live)
   }
 
   private static func matches(_ hunks: [Hunk], lines: [String]) -> Bool {
@@ -133,6 +160,9 @@ final class EditSession: NSObject, NSTextStorageDelegate {
   }
 
   private func edited(_ range: NSRange, delta: Int) {
+    if !markdown, range.length > 0, NSMaxRange(range) <= storage.length {
+      storage.setAttributes(EditorStyle.attributes, range: range)
+    }
     let start = range.location
     let tail = max(0, storage.length - NSMaxRange(range))
     if let touched {
@@ -143,6 +173,14 @@ final class EditSession: NSObject, NSTextStorageDelegate {
     version += 1
     isDirty = storage.length != baseline.text.length || !storage.mutableString.isEqual(baseline.text)
     onEdit?(range, delta)
+  }
+
+  func setMarkdown(_ on: Bool) {
+    guard canLive, on != markdown else { return }
+    markdown = on
+    storage.beginEditing()
+    storage.setAttributes(on ? MarkdownStyle.stale : EditorStyle.attributes, range: NSRange(location: 0, length: storage.length))
+    storage.endEditing()
   }
 
   func flush() {
@@ -211,12 +249,14 @@ final class EditSession: NSObject, NSTextStorageDelegate {
     saves += 1
     let snapshot = format
     let text = storage.mutableString.copy() as? NSString ?? ""
-    let expected = force ? nil : baseline.sha256
+    let expected = force || !onDisk ? nil : baseline.sha256
     let fallback = baseline.posixPermissions
     let url = url
+    let creating = !onDisk
     let written = try await Task.detached {
-      try Self.write(snapshot.bytes(), to: url, expected: expected, permissions: fallback)
+      try Self.write(snapshot.bytes(), to: url, expected: expected, permissions: fallback, creating: creating)
     }.value
+    onDisk = true
     baseline = Baseline(format: snapshot, text: text, sha256: written.sha256, posixPermissions: written.permissions)
     isDirty = !storage.mutableString.isEqual(baseline.text)
     return Saved(sha256: written.sha256, lines: snapshot.lines.count)
@@ -234,31 +274,78 @@ final class EditSession: NSObject, NSTextStorageDelegate {
     _ data: Data,
     to url: URL,
     expected: String?,
-    permissions fallback: Int?
+    permissions fallback: Int?,
+    creating: Bool
   ) throws -> (sha256: String, permissions: Int?) {
     let manager = FileManager.default
+    if creating {
+      let temp = try stage(data, permissions: fallback, for: url)
+      defer {
+        try? manager.removeItem(at: temp.deletingLastPathComponent())
+      }
+      guard renamex_np(temp.path, url.path, UInt32(RENAME_EXCL)) == 0 else {
+        let code = errno
+        throw code == EEXIST ? EditSaveError.changedOnDisk : NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+      }
+      return (sha256(data), fallback)
+    }
     let exists = manager.fileExists(atPath: url.path)
-    let folder = try manager.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: url, create: true)
-    defer {
-      try? manager.removeItem(at: folder)
-    }
-    let temp = folder.appending(path: url.lastPathComponent)
-    try data.write(to: temp)
-    let current = (try? manager.attributesOfItem(atPath: url.path))?[.posixPermissions] as? NSNumber
-    let permissions = current?.intValue ?? fallback
-    if let permissions {
-      try manager.setAttributes([.posixPermissions: permissions], ofItemAtPath: temp.path)
-    }
     if let expected {
       guard exists else { throw EditSaveError.deleted }
       guard let current = try? Data(contentsOf: url) else { throw EditSaveError.unreadable }
       guard sha256(current) == expected else { throw EditSaveError.changedOnDisk }
     }
-    if exists {
+    guard exists else {
+      let temp = try stage(data, permissions: fallback, for: url)
+      defer {
+        try? manager.removeItem(at: temp.deletingLastPathComponent())
+      }
+      try manager.moveItem(at: temp, to: url)
+      return (sha256(data), fallback)
+    }
+    let attributes = try? manager.attributesOfItem(atPath: url.path)
+    let permissions = (attributes?[.posixPermissions] as? NSNumber)?.intValue ?? fallback
+    if replacesAtomically(url, owner: attributes?[.ownerAccountID] as? NSNumber) {
+      let temp = try stage(data, permissions: permissions, for: url)
+      defer {
+        try? manager.removeItem(at: temp.deletingLastPathComponent())
+      }
       _ = try manager.replaceItemAt(url, withItemAt: temp)
     } else {
-      try manager.moveItem(at: temp, to: url)
+      let handle = try FileHandle(forWritingTo: url)
+      do {
+        try handle.seek(toOffset: 0)
+        try handle.write(contentsOf: data)
+        try handle.truncate(atOffset: UInt64(data.count))
+        try handle.synchronize()
+      } catch {
+        try? handle.close()
+        throw error
+      }
+      try handle.close()
     }
     return (sha256(data), permissions)
+  }
+
+  nonisolated private static func stage(_ data: Data, permissions: Int?, for url: URL) throws -> URL {
+    let manager = FileManager.default
+    let folder = try manager.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: url, create: true)
+    let temp = folder.appending(path: url.lastPathComponent)
+    do {
+      try data.write(to: temp)
+      if let permissions {
+        try manager.setAttributes([.posixPermissions: permissions], ofItemAtPath: temp.path)
+      }
+    } catch {
+      try? manager.removeItem(at: folder)
+      throw error
+    }
+    return temp
+  }
+
+  nonisolated private static func replacesAtomically(_ url: URL, owner: NSNumber?) -> Bool {
+    owner?.uint32Value == getuid()
+      && access(url.path, W_OK) == 0
+      && access(url.deletingLastPathComponent().path, W_OK) == 0
   }
 }

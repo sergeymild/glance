@@ -2,8 +2,12 @@ import AppKit
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
-  let model = RepoModel()
+  private var storedModel: RepoModel?
   private var controller: MainWindowController?
+  private var openEventSeen = false
+  private var prepared = false
+  private var menuInstalled = false
+  private var quitting = false
 
   func applicationWillFinishLaunching(_ notification: Notification) {
     _ = Timing.processStart
@@ -16,18 +20,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
     signal(SIGPIPE, SIG_IGN)
     Task.detached(priority: .utility) { _ = gitToolsPath() }
+    DispatchQueue.main.async { [self] in
+      prepare()
+      if LaunchArgs.current.edits.isEmpty {
+        installMenu()
+      }
+    }
+  }
+
+  var model: RepoModel {
+    if let storedModel {
+      return storedModel
+    }
+    let created = RepoModel()
+    storedModel = created
+    return created
+  }
+
+  var hasModel: Bool {
+    storedModel != nil
+  }
+
+  var hasController: Bool {
+    controller != nil
+  }
+
+  func prepare() {
+    guard !prepared else { return }
+    prepared = true
     NSWindow.allowsAutomaticWindowTabbing = false
     Appearance.start()
     Themes.start()
     report("core=\(coreVersion())")
+  }
+
+  func installMenu() {
+    guard !menuInstalled else { return }
+    menuInstalled = true
     NSApp.mainMenu = MainMenu.build(target: self)
+  }
+
+  func startMain() {
+    guard controller == nil else { return }
+    prepare()
+    installMenu()
+    model.start()
     let controller = MainWindowController(model: model)
     self.controller = controller
-    model.start()
+    report("main-window-created")
     controller.show()
   }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
+    let edits = LaunchArgs.current.edits
+    if !edits.isEmpty {
+      report("edit-args=\(edits.count)")
+    }
+    if !edits.isEmpty {
+      QuickEdit.open(edits)
+    } else if !openEventSeen {
+      DispatchQueue.main.async { [self] in
+        startMain()
+      }
+    }
     UICapture.enable()
     UICapture.scheduleIdle()
     ForgeProbe.startIfRequested()
@@ -42,7 +97,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
   func application(_ application: NSApplication, open urls: [URL]) {
     for url in urls {
-      model.open(url: url)
+      if url.isFileURL {
+        openEventSeen = true
+        report("url: file \(url.path)")
+        startMain()
+      } else {
+        startMain()
+        model.open(url: url)
+      }
     }
   }
 
@@ -51,32 +113,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   }
 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-    model.review.flush()
-    let agent = model.review.agent
-    guard let controller else { return stop(agent) }
-    let ready = controller.settleEdits("quit") { proceed in
-      guard proceed else {
-        NSApp.reply(toApplicationShouldTerminate: false)
-        return
-      }
-      Task {
-        await agent.shutdown()
-        NSApp.reply(toApplicationShouldTerminate: true)
-      }
-    }
-    return ready ? stop(agent) : .terminateLater
-  }
-
-  private func stop(_ agent: ReviewAgentModel) -> NSApplication.TerminateReply {
-    guard agent.busy else { return .terminateNow }
+    guard !quitting else { return .terminateLater }
+    quitting = true
+    storedModel?.review.flush()
     Task {
-      await agent.shutdown()
-      NSApp.reply(toApplicationShouldTerminate: true)
+      let proceed = await settleAll()
+      if proceed {
+        await storedModel?.review.agent.shutdown()
+      }
+      quitting = false
+      NSApp.reply(toApplicationShouldTerminate: proceed)
     }
     return .terminateLater
   }
 
+  private func settleAll() async -> Bool {
+    while true {
+      for item in QuickEdit.dirty {
+        guard await item.settle() else {
+          report("quit-cancelled window=\(item.url.lastPathComponent)")
+          return false
+        }
+      }
+      guard await settleRepo() else { return false }
+      if QuickEdit.dirty.isEmpty {
+        return true
+      }
+    }
+  }
+
+  private func settleRepo() async -> Bool {
+    guard let controller else { return true }
+    return await withCheckedContinuation { next in
+      let ready = controller.settleEdits("quit") { proceed in
+        next.resume(returning: proceed)
+      }
+      if ready {
+        next.resume(returning: true)
+      }
+    }
+  }
+
+  private static let repoActions: [Selector] = [
+    #selector(showBranches), #selector(refresh), #selector(openTerminal), #selector(showFinder), #selector(copyPath),
+    #selector(toggleCommitFiles), #selector(save), #selector(toggleEdit), #selector(openInEditor),
+    #selector(push), #selector(pull), #selector(fetch), #selector(openRepo), #selector(switchRepo),
+    #selector(importDesktop), #selector(showChanges), #selector(showHistory), #selector(toggleFullFile)
+  ]
+
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
+    if item.action == #selector(save), let quick = QuickEdit.key {
+      return quick.editor.session.map { $0.isDirty || !$0.onDisk } == true
+    }
+    if !hasModel, let action = item.action, Self.repoActions.contains(action) {
+      if action == #selector(openTerminal) {
+        item.title = "Open in \(Terminal.name)"
+      }
+      return false
+    }
     switch item.action {
     case #selector(showBranches), #selector(refresh), #selector(openTerminal), #selector(showFinder), #selector(copyPath):
       if item.action == #selector(openTerminal) {
@@ -97,6 +191,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     case #selector(toggleEdit):
       item.state = model.changes.isEditing ? .on : .off
       return model.tab == .changes && model.changes.canEdit
+    case #selector(toggleMarkdown):
+      let live = QuickEdit.target?.markdownLive == true
+      item.title = live ? "Show Markdown Source" : "Show Formatted Markdown"
+      return QuickEdit.target?.canToggleMarkdown == true
     case #selector(openInEditor):
       return canOpenInEditor
     case #selector(push), #selector(pull), #selector(fetch):
@@ -111,9 +209,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   }
 
   @objc func save(_ sender: Any?) {
+    if let quick = QuickEdit.key {
+      Task {
+        await quick.save()
+      }
+      return
+    }
     Task {
       await model.changes.save()
     }
+  }
+
+  @objc func toggleMarkdown(_ sender: Any?) {
+    QuickEdit.target?.toggleMarkdown()
   }
 
   @objc func toggleEdit(_ sender: Any?) {
@@ -150,7 +258,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
   @objc func closeAll(_ sender: Any?) {
     for window in NSApp.windows {
-      if window is MainWindow {
+      if window is MainWindow || window.windowController is QuickEditController {
         window.performClose(nil)
       } else {
         window.close()

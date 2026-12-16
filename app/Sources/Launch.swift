@@ -17,15 +17,24 @@ enum EditStep: Equatable {
   case select(String)
   case selectLines(String)
   case toggleComment
+  case toggleMarkdown
+  case checkMenu
   case findKey
   case type(String)
   case escape
   case undo
   case redo
   case save
+  case saveTwice(String)
+  case dumpText(String)
+  case dumpStyle(String)
+  case burst(String)
   case switchFile(String)
   case quitAfter
   case closeWindow
+  case closeAll
+  case saveBg
+  case target(String)
   case pull
   case fetch
   case checkout(String)
@@ -78,6 +87,9 @@ enum EditStep: Equatable {
   case reviewSubmitSend
   case reviewWaitFilter
   case reviewWaitThreads
+  case reportMemory
+  case clickTask(Int)
+  case clickLink(Int)
 
   var name: String {
     switch self {
@@ -97,15 +109,24 @@ enum EditStep: Equatable {
     case .select: "select"
     case .selectLines: "select-lines"
     case .toggleComment: "toggle-comment"
+    case .toggleMarkdown: "toggle-markdown"
+    case .checkMenu: "check-menu"
     case .findKey: "find-key"
     case .type: "type"
     case .escape: "escape"
     case .undo: "undo"
     case .redo: "redo"
     case .save: "save"
+    case .saveTwice: "save-twice"
+    case .dumpText: "dump-text"
+    case .dumpStyle: "dump-style"
+    case .burst: "burst"
     case .switchFile: "switch-file"
     case .quitAfter: "quit-after"
     case .closeWindow: "close-window"
+    case .closeAll: "close-all"
+    case .saveBg: "save-bg"
+    case .target: "target"
     case .pull: "pull"
     case .fetch: "fetch"
     case .checkout: "checkout"
@@ -158,16 +179,19 @@ enum EditStep: Equatable {
     case .reviewSubmitSend: "review-submit-send"
     case .reviewWaitFilter: "review-wait-filter"
     case .reviewWaitThreads: "review-wait-threads"
+    case .reportMemory: "report-memory"
+    case .clickTask: "click-task"
+    case .clickLink: "click-link"
     }
   }
 
   var detail: String {
     switch self {
-    case .editLine(let line), .doubleClickLine(let line), .waitMs(let line), .reviewDeleteComment(let line), .reviewEditComment(let line), .reviewResolve(let line), .reviewUnresolve(let line), .reviewDismissFinding(let line), .reviewFindingToComment(let line), .reviewFix(let line), .reviewSelectFinding(let line), .resizeWindow(let line): "\(line)"
+    case .editLine(let line), .doubleClickLine(let line), .waitMs(let line), .clickTask(let line), .clickLink(let line), .reviewDeleteComment(let line), .reviewEditComment(let line), .reviewResolve(let line), .reviewUnresolve(let line), .reviewDismissFinding(let line), .reviewFindingToComment(let line), .reviewFix(let line), .reviewSelectFinding(let line), .resizeWindow(let line): "\(line)"
     case .reviewReply(let index, let text), .reviewSetText(let index, let text): "\(index) \(text)"
     case .reviewComment(let spec, let text): "\(spec) \(text)"
     case .type(let text): text
-    case .switchFile(let value), .selectText(let value), .selectCommit(let value), .doubleClickText(let value), .tripleClickText(let value), .find(let value), .select(let value), .selectLines(let value), .openRepo(let value), .reviewSelect(let value), .reviewRunAgent(let value, _), .reviewGutter(let value), .reviewType(let value), .reviewPress(let value), .reviewBranch(let value), .reviewAccount(let value), .reviewAddAccountFolder(let value), .reviewRemoveAccountFolder(let value), .reviewSubmit(let value), .waitFile(let value), .reviewSummary(let value), .checkout(let value), .switchTab(let value), .setFilter(let value), .pressFilter(let value), .captureTo(let value), .answer(let value), .externalWrite(let value), .externalDelete(let value): value
+    case .switchFile(let value), .selectText(let value), .selectCommit(let value), .doubleClickText(let value), .tripleClickText(let value), .find(let value), .select(let value), .selectLines(let value), .openRepo(let value), .reviewSelect(let value), .reviewRunAgent(let value, _), .reviewGutter(let value), .reviewType(let value), .reviewPress(let value), .reviewBranch(let value), .reviewAccount(let value), .reviewAddAccountFolder(let value), .reviewRemoveAccountFolder(let value), .reviewSubmit(let value), .waitFile(let value), .reviewSummary(let value), .checkout(let value), .switchTab(let value), .setFilter(let value), .pressFilter(let value), .captureTo(let value), .answer(let value), .externalWrite(let value), .externalDelete(let value), .saveTwice(let value), .dumpText(let value), .dumpStyle(let value), .burst(let value), .target(let value): value
     default: ""
     }
   }
@@ -206,6 +230,9 @@ struct LaunchArgs {
   var expand = 0
   var collapse: String?
   var fullFile = false
+  var edits: [String] = []
+  var markdownPlain = false
+  var editAnySize = false
   var steps: [EditStep] = []
   var typeGapMs = 0
   var parseError: String?
@@ -326,6 +353,12 @@ struct LaunchArgs {
           return result
         }
         result.steps.append(args[i] == "--edit-line" ? .editLine(line) : .doubleClickLine(line))
+      case "--edit":
+        guard let value else {
+          result.parseError = "--edit needs a path"
+          return result
+        }
+        result.edits.append(value)
       case "--select-text", "--double-click-text", "--triple-click-text":
         guard let value else {
           result.parseError = "\(args[i]) needs <line>:<col>[-<line>:<col>]"
@@ -490,6 +523,12 @@ struct LaunchArgs {
         result.steps.append(.capture)
         i += 1
         continue
+      case "--target":
+        guard let value else {
+          result.parseError = "--target needs a file name"
+          return result
+        }
+        result.steps.append(.target(value))
       case "--switch-tab", "--set-filter", "--press-filter", "--capture-to", "--answer", "--find", "--select", "--select-lines", "--review-select":
         guard let value else {
           result.parseError = "\(args[i]) needs a value"
@@ -510,7 +549,7 @@ struct LaunchArgs {
         result.steps.append(.escape)
         i += 1
         continue
-      case "--toggle-edit", "--find-next", "--find-previous", "--check-highlight", "--check-gutter", "--toggle-comment", "--find-key":
+      case "--toggle-edit", "--find-next", "--find-previous", "--check-highlight", "--check-gutter", "--toggle-comment", "--toggle-markdown", "--check-menu", "--find-key":
         let steps: [String: EditStep] = [
           "--toggle-edit": .toggleEdit,
           "--find-next": .findNext,
@@ -518,6 +557,8 @@ struct LaunchArgs {
           "--check-highlight": .checkHighlight,
           "--check-gutter": .checkGutter,
           "--toggle-comment": .toggleComment,
+          "--toggle-markdown": .toggleMarkdown,
+          "--check-menu": .checkMenu,
           "--find-key": .findKey
         ]
         if let step = steps[args[i]] {
@@ -529,6 +570,17 @@ struct LaunchArgs {
         result.steps.append(args[i] == "--undo" ? .undo : .redo)
         i += 1
         continue
+      case "--save-twice", "--dump-text", "--dump-style", "--burst":
+        guard let value else {
+          result.parseError = "\(args[i]) needs a value"
+          return result
+        }
+        switch args[i] {
+        case "--save-twice": result.steps.append(.saveTwice(value))
+        case "--dump-style": result.steps.append(.dumpStyle(value))
+        case "--burst": result.steps.append(.burst(value))
+        default: result.steps.append(.dumpText(value))
+        }
       case "--save":
         result.steps.append(.save)
         i += 1
@@ -547,6 +599,14 @@ struct LaunchArgs {
         continue
       case "--quit-after":
         result.steps.append(.quitAfter)
+        i += 1
+        continue
+      case "--close-all":
+        result.steps.append(.closeAll)
+        i += 1
+        continue
+      case "--save-bg":
+        result.steps.append(.saveBg)
         i += 1
         continue
       case "--close-window":
@@ -581,6 +641,24 @@ struct LaunchArgs {
         result.allowFetch = true
         i += 1
         continue
+      case "--edit-any-size":
+        result.editAnySize = true
+        i += 1
+        continue
+      case "--markdown-plain":
+        result.markdownPlain = true
+        i += 1
+        continue
+      case "--report-memory":
+        result.steps.append(.reportMemory)
+        i += 1
+        continue
+      case "--click-task", "--click-link":
+        guard let line = value.flatMap({ Int($0) }), line > 0 else {
+          result.parseError = "\(args[i]) needs a line number"
+          return result
+        }
+        result.steps.append(args[i] == "--click-task" ? .clickTask(line) : .clickLink(line))
       case "--full-file":
         result.fullFile = true
         i += 1

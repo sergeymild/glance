@@ -18,6 +18,9 @@ const BRANCHES: usize = 100;
 const PAGE: u32 = 200;
 const BIG_TS_LINES: usize = 5000;
 const EDIT_LINES: usize = 20000;
+const MD_LINES: usize = 50000;
+const MD_SECTION: usize = 27;
+const FILLER: &str = " lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore";
 
 const BUDGETS: &[(&str, f64)] = &[
     ("open+head", 10.0),
@@ -227,10 +230,52 @@ fn edit_body(changed: bool) -> String {
     out
 }
 
+fn markdown_body() -> String {
+    let mut lines: Vec<String> = Vec::with_capacity(MD_LINES + MD_SECTION);
+    let mut i = 0;
+    while lines.len() < MD_LINES {
+        i += 1;
+        lines.extend([
+            format!("## Section {i} heading"),
+            String::new(),
+            format!("Paragraph {i} with **bold text**, *emphasis*, `inline code` and a [link](https://example.com/{i}) in it.{FILLER}"),
+            format!("The second line of paragraph {i} continues with ~~strike~~ words and more plain text here.{FILLER}{FILLER}"),
+            String::new(),
+            format!("- [ ] task {i} open{FILLER}"),
+            format!("- [x] task done {i}{FILLER}"),
+            format!("- item {i} with `code`{FILLER}"),
+            format!("  - nested {i}{FILLER}"),
+            String::new(),
+            format!("1. first {i}{FILLER}"),
+            format!("2. second {i}{FILLER}"),
+            String::new(),
+            format!("> quote {i} line one{FILLER}"),
+            format!("> quote {i} line two{FILLER}"),
+            String::new(),
+            "```swift".to_string(),
+            format!("let value{i} = {i} + 1 // comment{FILLER}"),
+            format!("print(value{i})"),
+            "```".to_string(),
+            String::new(),
+            "| a | bb | ccc |".to_string(),
+            "|---|---|---|".to_string(),
+            format!("| {i} | text | more |{FILLER}"),
+            String::new(),
+            "---".to_string(),
+            String::new(),
+        ]);
+    }
+    lines.truncate(MD_LINES);
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
 fn make_edit_repo(root: &Path) {
     let edit = root.join("edit");
     init_at(&edit);
     write(&edit, "huge.ts", &edit_body(false));
+    write(&edit, "huge.md", &markdown_body());
     commit_all(&edit, "base");
     write(&edit, "huge.ts", &edit_body(true));
 }

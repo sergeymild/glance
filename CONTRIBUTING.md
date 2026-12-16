@@ -63,9 +63,21 @@ The tests use fake `gh`, `glab`, `claude` and `codex` from `script/test-review/f
 
 The Review tab finds the right account per repository: it resolves SSH host aliases with `ssh -G`, collects the default gh or glab config plus every config found in the folders added under Settings, Accounts, and probes them in order with one read of the repository. Keep real folder names, logins and host aliases out of code, fixtures, docs and logs.
 
+## Testing quick edit
+
+`Glance --edit <file>[:N]` opens a single file in its own window, with no repository window; `app/Resources/glance` is the command-line script that starts it (`open -n -a Glance.app --args --edit <path>`). Launch it like any test instance, with `--support-dir`.
+
+```sh
+./script/test-quick-edit.sh [--no-build] [--only <area>] [--shots <dir>]
+```
+
+builds the app (unless `--no-build`) and runs the scenarios in `script/test-quick-edit/<area>.sh`. `--only` runs one area: `cli`, `git`, `lang`, `launch`, `missing`, `open`, `quit`, `refuse` or `save`. `--shots` keeps screenshots in the given folder. A new scenario goes into the file of its area; the runner picks area files up by itself.
+
+Scenarios that need LaunchServices (the `glance` script, `open -n`) run on a copy of the app with its own bundle id, `org.golishnikov.glance.test.<hash of the checkout>`, ad-hoc signed and removed from LaunchServices on exit. Tests never reach the installed Glance, its settings or its URL handlers.
+
 ## Performance
 
-Speed is the point of the project. Run `./script/perf.sh` (`--no-build` when the app is already built) before submitting a change and include its tables in the pull request. It times every core read path on large generated repositories (`core/tests/perf.rs`) and the app's startup, Changes open and refresh, history, commit and diff timings, and editing a 20 000-line file (`edit-start-ms`, `edit-keystroke-ms`, `edit-highlight-ms`, `edit-save-ms`), each against a budget.
+Speed is the point of the project. Run `./script/perf.sh` (`--no-build` when the app is already built) before submitting a change and include its tables in the pull request. It times every core read path on large generated repositories (`core/tests/perf.rs`) and the app's startup, Changes open and refresh, history, commit and diff timings, and editing a 20 000-line file (`edit-start-ms`, `edit-keystroke-ms`, `edit-highlight-ms`, `edit-save-ms`) and quick edit (`quick-open-ms`, `quick-open-wall-ms`, `quick-open-repo-ms`, `quick-highlight-ms`, `quick-bars-ms`), each against a budget.
 
 A budget breach is a regression to fix, not a number to raise. Raise a budget only with a reason written in the pull request. A new read path or screen gets its own measurement and budget in the same change.
 

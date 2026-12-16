@@ -36,6 +36,7 @@ The core is written in Rust (gix for reads, the system `git` for checkout, fetch
 - Repository picker with import from GitHub Desktop.
 - Review tab (⌘3): review a pull request or merge request, with optional AI review (see [Review](#review)).
 - `glance://` links to open a repository from other tools.
+- Quick edit: open a single file in its own small window, from the command line (see [Opening a single file](#opening-a-single-file)).
 
 ## Glance vs GitHub Desktop
 
@@ -95,7 +96,7 @@ Desktop prefetches history while it shows Changes, so switching to its History t
 - Force push.
 - Merge or rebase, or resolve conflicts.
 - Create, merge or close pull requests or merge requests. The Review tab only reads them and sends comments and a verdict.
-- Multiple windows.
+- Multiple repository windows (each file opened with `glance` gets its own window, though).
 - Run on Intel Macs (Apple silicon only) or on macOS before 26.
 
 Use the command line or another client for these.
@@ -149,6 +150,38 @@ open "glance://open?path=%2FUsers%2Fme%2Fproject&tab=changes"
 
 Repository, Copy Path copies the repository path.
 
+## Opening a single file
+
+`glance <file>[:line]` opens one file in its own editor window, without the repository window. The title shows the file name and its folder. Each call starts a new Glance process:
+
+```sh
+glance notes.md
+glance src/main.rs:120
+glance -- ./-odd-name.txt
+```
+
+The command is a script inside the app, at `Glance.app/Contents/Resources/glance`. Glance does not install it; link it into your `PATH` yourself:
+
+```sh
+ln -s /Applications/Glance.app/Contents/Resources/glance ~/.local/bin/glance
+```
+
+`:N` jumps to line N. If a file really is named `name:12`, it is opened as is. `--` ends the options. Several files open one window each. `glance` with no files brings Glance to the front. Exit codes: 0 on success, 1 when the folder of a new file does not exist, 2 for a folder, 64 for an unknown option. `glance --help` lists the environment variables.
+
+The editor is the same as Edit mode (find, undo, comment toggle, byte-exact saves), plus:
+
+- A file that does not exist opens empty and is created on the first save. Its folder must exist.
+- Symlinks are written through to the target.
+- Closing the window or quitting saves the edits automatically. If that save fails, a sheet asks Stay or Discard Changes.
+- A file in a folder you cannot write to is written in place. If the save fails (a read-only file, for example), a sheet offers Stay or Discard Changes.
+- Syntax highlighting appears right after the first frame. Toggle Comment is off for languages Glance does not know.
+- Inside a git repository, the gutter shows change bars against HEAD.
+- A .md or .markdown file opens as live Markdown: headings, lists, tasks, quotes, code blocks and tables are styled and the markers hide away from the caret. View, Show Markdown Source (⇧⌘M) switches to the raw text with syntax highlighting and back; the caret, selection, scroll position, unsaved edits and undo history stay. The mode belongs to the window and is not remembered.
+
+Glance refuses folders, files that are not regular, binary files, files that are not UTF-8 (UTF-16 and UTF-32 with a BOM included), files with unusual line breaks, lines over 20,000 characters, files over 100,000 lines or 16 MB, and files it cannot read. It tells you why.
+
+Not supported yet: Open With, opening from Finder or the Dock, sending a file to a Glance that is already running, and reloading a file that changes on disk.
+
 ## Editing
 
 On the Changes tab you can edit the whole file the diff shows. Option-double-click a diff line, press the Edit button or ⌘E; Esc, ⌘E or the same button leaves Edit mode and saves. Editing writes the working file on disk; it never stages anything or makes a commit.
@@ -174,6 +207,7 @@ On the Changes tab you can edit the whole file the diff shows. Option-double-cli
 | ⌘F | Find |
 | ⌘G / ⇧⌘G | Find next / previous |
 | ⌘/ | Toggle comment |
+| ⇧⌘M | Show Markdown source or formatted Markdown (single-file window of a .md file) |
 | ⌘Z / ⇧⌘Z | Undo / redo |
 | ⇧⌘O | Open the file in its default app |
 
@@ -260,6 +294,16 @@ App timings, measured on an Apple M5 Max (Glance 0.2.0):
 | Syntax highlight after a keystroke (p95) | 15 ms | 30 ms |
 | Save | 8 ms | 150 ms |
 | Review tab open, first file diff | 88 ms | 200 ms |
+
+Quick edit (`glance <file>`) budgets, checked by the same script, counted from process start unless noted:
+
+| Metric | What it times | Budget |
+|---|---|---|
+| `quick-open-ms` | File window first frame | 170 ms |
+| `quick-open-wall-ms` | Same, from the `glance` command to the first frame | 200 ms |
+| `quick-open-repo-ms` | First frame for a file inside a git repository | 170 ms |
+| `quick-highlight-ms` | Syntax highlight, after the first frame | 150 ms |
+| `quick-bars-ms` | Change bars against HEAD, after the first frame | 200 ms |
 
 ## Contributing
 

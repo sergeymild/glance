@@ -67,6 +67,10 @@ final class RepoModel {
   @ObservationIgnored private var statsTask: Task<Void, Never>?
   @ObservationIgnored private var diffTask: Task<Void, Never>?
 
+  init() {
+    report("repo-model-created")
+  }
+
   var selectedFile: FileChange? {
     guard let detail, let selectedPath else { return nil }
     return detail.files.first { $0.path == selectedPath }
