@@ -471,6 +471,10 @@ make_nav_repo() {
   mv "$dir/nav.tmp" "$dir/$nav_file"
 }
 
+no_removed_rows() {
+  ! grep -qE "glance: diff-doc clean=1 .* removed=[1-9]" "$log"
+}
+
 nav_lines() {
   grep "glance: diff-nav " "$log" || true
 }
@@ -549,6 +553,14 @@ nav_step 1 "1 / 5" 0 1 +31 && nav_step 2 "2 / 5" 1 1 +131 1 && nav_step 3 "4 / 5
 check "change nav: full file mode jumps the same way, a close change that is already visible is skipped" "$ok"
 stop
 
+run "$nav_repo" --clean-file --wait-ms 800 --check-nav --next-change --next-change --next-change --prev-change --toggle-clean-file
+expect_log "edit-steps-done" 40 || true
+ok=0
+nav_step 1 "1 / 5" 0 1 +31 && nav_step 2 "2 / 5" 1 1 +131 1 && nav_step 3 "4 / 5" 1 1 +175 1 && nav_step 4 "5 / 5" 1 0 +285 1 \
+  && nav_step 5 "4 / 5" 1 1 +175 1 && no_removed_rows && ok=1
+check "change nav: clean mode shows the counter and jumps between the added runs on the same lines as full file mode, the menu items follow" "$ok"
+stop
+
 run "$nav_repo" --toggle-edit --next-change --check-nav
 expect_log "edit-steps-done" 40 || true
 ok=0
@@ -607,16 +619,306 @@ set -- $(frame_of diff.prevChange) "" ""
 prev_x="$1"
 set -- $(frame_of diff.nextChange) "" ""
 next_x="$1"; next_w="$2"
+set -- $(frame_of diff.cleanFileToggle) "" ""
+clean_x="$1"; clean_w="$2"
 set -- $(frame_of diff.fullFileToggle) "" ""
 full_x="$1"
 ok=0
 right="${counter_x:-$prev_x}"
 [ -n "$path_x" ] && [ -n "$full_x" ] && [ "$path_w" -ge 80 ] && [ $((path_x + path_w)) -le "$right" ] \
   && { [ -z "$counter_x" ] || [ $((counter_x + counter_w)) -le "$prev_x" ]; } \
-  && [ $((prev_x + 22)) -le $((next_x + 1)) ] && [ $((next_x + next_w)) -le $((full_x + 1)) ] \
-  && expect_ax "$tmp/nav-narrow.ax.txt" "id=diff.path .*value=.*nav.txt$" && ok=1
-check "change nav: on the narrowest window the window keeps its old minimum width, the counter and stats give way, the path keeps the file name, and nothing runs into the arrows (path $path_x+$path_w counter ${counter_x:-hidden} arrows $prev_x $next_x full $full_x)" "$ok"
+  && [ $((prev_x + 22)) -le $((next_x + 1)) ] && [ $((next_x + next_w)) -le $((clean_x + 1)) ] \
+  && [ $((clean_x + clean_w)) -le $((full_x + 1)) ] && expect_ax "$tmp/nav-narrow.ax.txt" "id=diff.path .*value=.*nav.txt$" && ok=1
+check "change nav: on the narrowest window the window keeps its old minimum width, the counter and stats give way, the path keeps the file name, and nothing runs into the arrows (path $path_x+$path_w counter ${counter_x:-hidden} arrows $prev_x $next_x clean $clean_x full $full_x)" "$ok"
 stop
+unset file
+
+clean_repo="$tmp/clean-repo"
+init_repo "$clean_repo"
+seq 1 20 | sed 's/^/row /' > "$clean_repo/c.txt"
+git -C "$clean_repo" add -A
+git -C "$clean_repo" commit -q -m init
+awk '
+  NR == 3 { next }
+  NR == 6 { print "row six changed"; next }
+  { print }
+  NR == 8 { print "row extra" }
+' "$clean_repo/c.txt" > "$clean_repo/c.tmp"
+mv "$clean_repo/c.tmp" "$clean_repo/c.txt"
+file="c.txt"
+
+run "$clean_repo" --wait-ms 800 --dump-ax "$tmp/clean-diff.ax.txt"
+expect_log "dump-ax=" 40 || true
+ok=0
+expect_ax "$tmp/clean-diff.ax.txt" "id=diff.cleanFileToggle" && expect_ax "$tmp/clean-diff.ax.txt" "label=\"?line [0-9]+, removed" \
+  && expect_ax "$tmp/clean-diff.ax.txt" "id=diff.changeCounter" && expect_ax "$tmp/clean-diff.ax.txt" "id=diff.fullFileToggle" && ok=1
+check "clean file: the header has the Show Clean File button, the diff still has removed rows, the counter and the full file button" "$ok"
+stop
+
+run "$clean_repo" --clean-file --wait-ms 800 --dump-ax "$tmp/clean-on.ax.txt"
+expect_log "dump-ax=" 40 || true
+ok=0
+expect_ax "$tmp/clean-on.ax.txt" "id=diff.cleanFileToggle .*label=Show Diff" \
+  && expect_ax "$tmp/clean-on.ax.txt" "line 1, context" && expect_ax "$tmp/clean-on.ax.txt" "line 20, context" \
+  && expect_ax "$tmp/clean-on.ax.txt" "line 5, added" && expect_ax "$tmp/clean-on.ax.txt" "line 8, added" \
+  && ! expect_ax "$tmp/clean-on.ax.txt" "line [0-9]+, removed" && ! expect_ax "$tmp/clean-on.ax.txt" "line (1|2|3|4|6|7|9|10), added" \
+  && expect_ax "$tmp/clean-on.ax.txt" "id=diff.changeCounter.*[12] / 2" \
+  && expect_ax "$tmp/clean-on.ax.txt" "id=diff.(prevChange|nextChange)" && ! expect_ax "$tmp/clean-on.ax.txt" "id=diff.fullFileToggle" && ok=1
+check "clean file: the whole new file is shown, only the added lines 5 and 8 are added rows, no removed rows, the counter counts 2 changes, no full file button" "$ok"
+ok=0
+grep -qE "glance: diff-doc clean=1 rows=20 changed=2 added=2 removed=0 words=" "$log" && ! grep -qE "diff-doc clean=1 .*words=0$" "$log" && ok=1
+check "clean file: 20 rows, 2 added rows, no removed rows, the modified line carries word ranges" "$ok"
+ok=0
+grep -q "diff-full-ms=" "$log" && ok=1
+check "clean file: the file is loaded through the full file path" "$ok"
+stop
+
+run "$clean_repo" --clean-file --toggle-clean-file --wait-ms 800 --dump-ax "$tmp/clean-off.ax.txt"
+expect_log "dump-ax=" 40 || true
+ok=0
+expect_ax "$tmp/clean-off.ax.txt" "id=diff.cleanFileToggle .*label=Show Clean File" && expect_ax "$tmp/clean-off.ax.txt" "label=\"?line [0-9]+, removed" \
+  && expect_ax "$tmp/clean-off.ax.txt" "id=diff.changeCounter" && expect_ax "$tmp/clean-off.ax.txt" "id=diff.fullFileToggle" && ok=1
+check "clean file: toggling it off brings the diff, the counter and the full file button back" "$ok"
+stop
+
+git -C "$clean_repo" add -A
+git -C "$clean_repo" commit -q -m clean
+launch --repo "$clean_repo" --tab history --file c.txt --clean-file --wait-ms 800 --dump-ax "$tmp/clean-history.ax.txt"
+expect_log "dump-ax=" 40 || true
+ok=0
+expect_ax "$tmp/clean-history.ax.txt" "id=diff.cleanFileToggle .*label=Show Diff" && expect_ax "$tmp/clean-history.ax.txt" "line 20, context" \
+  && expect_ax "$tmp/clean-history.ax.txt" "line 5, added" && expect_ax "$tmp/clean-history.ax.txt" "line 8, added" \
+  && ! expect_ax "$tmp/clean-history.ax.txt" "line [0-9]+, removed" && expect_ax "$tmp/clean-history.ax.txt" "id=diff.changeCounter" && ok=1
+check "clean file: the History tab shows the commit's file with its added lines marked and no removed rows" "$ok"
+stop
+launch --repo "$clean_repo" --tab history --file c.txt --clean-file --toggle-clean-file --wait-ms 800 --dump-ax "$tmp/clean-history-off.ax.txt"
+expect_log "dump-ax=" 40 || true
+ok=0
+expect_ax "$tmp/clean-history-off.ax.txt" "label=\"?line [0-9]+, removed" && expect_ax "$tmp/clean-history-off.ax.txt" "id=diff.changeCounter" && ok=1
+check "clean file: toggling it off in the History tab brings the diff back" "$ok"
+stop
+git -C "$clean_repo" reset -q --mixed HEAD~1
+
+view_f() {
+  grep "glance: diff-view " "$log" | sed -n "$1p" | sed -nE "s/.* $2=([^ ]*).*/\1/p"
+}
+
+no_diff_rows() {
+  grep -E "glance: diff-(view|doc) " "$log" | awk '
+    /diff-view / { last = NR }
+    { line[NR] = $0 }
+    END {
+      for (i = 1; i <= last; i++) {
+        if (line[i] ~ /diff-doc clean=0 rows=[1-9]/) bad = 1
+      }
+      exit bad
+    }
+  '
+}
+
+nav_total=$(wc -l < "$nav_repo/$nav_file" | tr -d ' ')
+file="$nav_file"
+run "$nav_repo" --scroll-diff 1000 --check-view --toggle-clean-file --wait-ms 800 --check-view --toggle-clean-file --wait-ms 800 --check-view
+expect_log "edit-steps-done" 40 || true
+ok=0
+top="$(view_f 1 top)"
+[ "$top" != "-" ] && [ -n "$top" ] && [ "$(view_f 2 top)" = "$top" ] && [ "$(view_f 3 top)" = "$top" ] \
+  && [ "$(view_f 1 clean)" = 0 ] && [ "$(view_f 2 clean)" = 1 ] && [ "$(view_f 3 clean)" = 0 ] && ok=1
+check "clean file: the same top line stays on screen when clean mode is switched on and off after scrolling a long file (line $top)" "$ok"
+ok=0
+[ "$(view_f 2 rows)" = "$nav_total" ] && [ "$(view_f 2 changed)" = 184 ] && [ "$(view_f 2 hunks)" = 0 ] \
+  && [ "$(view_f 1 hunks)" -gt 0 ] && [ "$(view_f 3 hunks)" -gt 0 ] && [ "$(view_f 3 changed)" -gt 0 ] && ok=1
+check "clean file: a long file is one row per line with no hunk separator and only its 184 added rows marked, the diff has hunks" "$ok"
+ok=0
+[ "$(view_f 1 button)" = off ] && [ "$(view_f 2 button)" = on ] && [ "$(view_f 3 button)" = off ] \
+  && [ "$(view_f 1 full)" = shown ] && [ "$(view_f 2 full)" = hidden ] && [ "$(view_f 3 full)" = shown ] && ok=1
+check "clean file: the clean button is lit and the full file button hidden only while clean mode is shown" "$ok"
+ok=0
+[ "$(view_f 1 menuFull)" = 1 ] && [ "$(view_f 2 menuFull)" = 0 ] && [ "$(view_f 3 menuFull)" = 1 ] \
+  && [ "$(view_f 1 menuClean)" = 1 ] && [ "$(view_f 2 menuClean)" = 1 ] && ok=1
+check "clean file: the Show Full File menu item is disabled while clean mode is shown" "$ok"
+stop
+
+run "$nav_repo" --toggle-full-file --wait-ms 800 --scroll-diff 1000 --check-view --toggle-clean-file --wait-ms 800 --check-view --toggle-clean-file --wait-ms 800 --check-view --toggle-full-file
+expect_log "edit-steps-done" 40 || true
+ok=0
+top="$(view_f 1 top)"
+[ "$top" != "-" ] && [ -n "$top" ] && [ "$(view_f 2 top)" = "$top" ] && [ "$(view_f 3 top)" = "$top" ] \
+  && [ "$(view_f 1 clean)" = 0 ] && [ "$(view_f 2 clean)" = 1 ] && [ "$(view_f 3 clean)" = 0 ] \
+  && [ "$(view_f 2 changed)" = 184 ] && [ "$(view_f 3 changed)" -gt 0 ] && [ "$(view_f 3 hunks)" = 0 ] && ok=1
+check "clean file: with full file on, clean mode keeps the top line both ways and full file comes back (line $top)" "$ok"
+stop
+
+run "$nav_repo" --clean-file --scroll-diff 1000 --check-view --external-write "$nav_file" --wait-ms 2500 --check-view --toggle-clean-file
+expect_log "edit-steps-done" 40 || true
+ok=0
+top="$(view_f 1 top)"
+[ "$top" != "-" ] && [ -n "$top" ] && [ "$(view_f 2 top)" = "$top" ] && [ "$(view_f 2 clean)" = 1 ] \
+  && [ "$(view_f 2 rows)" = $((nav_total + 1)) ] && no_diff_rows && ok=1
+check "clean file: a refresh of the same file after an external change keeps the top line and never shows diff rows (line $top)" "$ok"
+stop
+sed -i '' '$d' "$nav_repo/$nav_file"
+
+stale_repo="$tmp/stale-repo"
+make_nav_repo "$stale_repo"
+rm -f "$go"
+file="$nav_file"
+launch --repo "$stale_repo" --tab changes --file "$nav_file" --clean-file --wait-ms 800 --check-view --wait-file "$go" --wait-ms 2500 --check-view --dump-ax "$tmp/clean-stale.ax.txt" --toggle-clean-file
+wait_app_pid "$support" || fail=1
+expect_log "diff-view " 20 || true
+sed -i '' -e '41,42d' -e '1i\
+fresh first line' "$stale_repo/$nav_file"
+touch "$go"
+expect_log "edit-steps-done" 40 || true
+ok=0
+[ "$(view_f 1 clean)" = 1 ] && [ "$(view_f 2 clean)" = 1 ] && [ "$(view_f 1 changed)" = 184 ] && [ "$(view_f 2 changed)" = 183 ] \
+  && [ "$(view_f 2 rows)" = $((nav_total - 1)) ] && no_removed_rows \
+  && expect_ax "$tmp/clean-stale.ax.txt" "line 1, added" && expect_ax "$tmp/clean-stale.ax.txt" "line 2, context" \
+  && expect_ax "$tmp/clean-stale.ax.txt" "line 31, context" && expect_ax "$tmp/clean-stale.ax.txt" "line 32, added" \
+  && ! expect_ax "$tmp/clean-stale.ax.txt" "line 31, added" && ok=1
+check "clean file: after the file changes on disk the marks follow the new diff, the two dropped added lines and the shifted lines carry no stale mark (183 added rows, line 32 added, line 31 context)" "$ok"
+stop
+unset file
+
+del_repo="$tmp/del-repo"
+init_repo "$del_repo"
+for name in mixed only; do
+  seq 1 40 | sed "s/^/$name /" > "$del_repo/$name.txt"
+done
+git -C "$del_repo" add -A
+git -C "$del_repo" commit -q -m init
+sed -i '' -e '5,7d' -e '30s/$/ added/' "$del_repo/mixed.txt"
+sed -i '' '5,7d' "$del_repo/only.txt"
+file="mixed.txt"
+run "$del_repo" --wait-ms 800 --check-nav --toggle-clean-file --wait-ms 800 --check-nav --toggle-clean-file
+expect_log "edit-steps-done" 40 || true
+ok=0
+[ "$(nav_f 1 count)" = 2 ] && [ "$(nav_f 2 count)" = 1 ] && [ "$(nav_f 1 shown)" = 1 ] && [ "$(nav_f 2 shown)" = 1 ] && nav_f 2 counter | grep -qE "^1 / 1$" && ok=1
+check "clean file: the deletion-only hunk is not counted, the counter equals the added runs (diff 2, clean 1)" "$ok"
+ok=0
+grep -qE "glance: diff-doc clean=1 rows=37 changed=1 added=1 removed=0 words=1" "$log" && no_removed_rows && ok=1
+check "clean file: a deletion leaves no trace, 37 rows, one added row and no removed rows" "$ok"
+stop
+file="only.txt"
+run "$del_repo" --clean-file --wait-ms 800 --check-nav --toggle-clean-file
+expect_log "edit-steps-done" 40 || true
+ok=0
+nav_is 1 "shown=0" shown && grep -qE "glance: diff-doc clean=1 rows=37 changed=0 added=0 removed=0 words=0" "$log" && ok=1
+check "clean file: a file with only deletions has no marks, no counter and no arrows" "$ok"
+stop
+unset file
+
+swap_repo="$tmp/swap-repo"
+init_repo "$swap_repo"
+for name in c d; do
+  seq 1 30 | sed "s/^/$name /" > "$swap_repo/$name.txt"
+done
+git -C "$swap_repo" add -A
+git -C "$swap_repo" commit -q -m init
+for name in c d; do
+  sed -i '' -e '5d' -e '10s/$/ changed/' "$swap_repo/$name.txt"
+done
+sed -i '' '7d' "$swap_repo/d.txt"
+printf '\0\1\2\3' > "$swap_repo/bin.dat"
+file="c.txt"
+run "$swap_repo" --clean-file --wait-ms 600 --check-view --switch-file d.txt --wait-ms 600 --check-view --switch-file c.txt --wait-ms 600 --check-view --toggle-clean-file
+expect_log "edit-steps-done" 40 || true
+ok=1
+[ "$(view_f 1 rows)" = 29 ] && [ "$(view_f 2 rows)" = 28 ] && [ "$(view_f 3 rows)" = 29 ] || ok=0
+for n in 1 2 3; do
+  [ "$(view_f $n clean)" = 1 ] && [ "$(view_f $n changed)" = 1 ] && [ "$(view_f $n hunks)" = 0 ] || ok=0
+done
+no_diff_rows || ok=0
+no_removed_rows || ok=0
+check "clean file: switching between files in clean mode never shows a diff row or a removed row (the table is empty until the clean file is ready)" "$ok"
+stop
+
+run "$swap_repo" --clean-file --wait-ms 600 --switch-file d.txt --switch-file c.txt --switch-file d.txt --wait-ms 800 --check-view --switch-file c.txt --switch-file d.txt --switch-file c.txt --wait-ms 800 --check-view --toggle-clean-file
+expect_log "edit-steps-done" 40 || true
+ok=0
+[ "$(view_f 1 rows)" = 28 ] && [ "$(view_f 2 rows)" = 29 ] && [ "$(view_f 1 clean)" = 1 ] && [ "$(view_f 2 clean)" = 1 ] \
+  && [ "$(view_f 1 changed)" = 1 ] && [ "$(view_f 2 changed)" = 1 ] && no_diff_rows && ok=1
+check "clean file: switching files several times in a row ends on the right file, as a clean document, with no stale fill" "$ok"
+stop
+
+run "$swap_repo" --clean-file --scroll-diff 100 --check-view --activate --wait-ms 800 --check-view --toggle-clean-file
+expect_log "edit-steps-done" 40 || true
+ok=0
+[ "$(view_f 1 top)" != "-" ] && [ "$(view_f 2 top)" = "$(view_f 1 top)" ] && [ "$(view_f 2 clean)" = 1 ] && [ "$(view_f 2 rows)" = 29 ] && ok=1
+check "clean file: showing the same document again keeps the clean file and the top line" "$ok"
+stop
+
+run "$swap_repo" --clean-file --check-view --switch-file bin.dat --wait-ms 800 --check-view --toggle-clean-file
+expect_log "edit-steps-done" 40 || true
+ok=0
+[ "$(view_f 1 clean)" = 1 ] && [ "$(view_f 2 pane)" = none ] && [ "$(view_f 2 menuFull)" = 1 ] && [ "$(view_f 2 menuClean)" = 0 ] && ok=1
+check "clean file: on a binary file message the full file menu item is enabled and the clean one is disabled" "$ok"
+stop
+
+file="c.txt"
+run "$clean_repo" --clean-file --fail-clean-fill --wait-ms 800 --check-view --toggle-clean-file --wait-ms 800 --check-view
+expect_log "edit-steps-done" 40 || true
+ok=0
+[ "$(view_f 1 clean)" = 0 ] && [ "$(view_f 1 changed)" -gt 0 ] && [ "$(view_f 1 hunks)" -gt 0 ] \
+  && [ "$(view_f 1 button)" = disabled ] && [ "$(view_f 1 tip)" = "The_clean_file_could_not_be_loaded" ] \
+  && [ "$(view_f 1 menuClean)" = 1 ] && [ "$(view_f 1 checkedClean)" = 1 ] \
+  && [ "$(view_f 2 clean)" = 0 ] && [ "$(view_f 2 button)" = off ] && [ "$(view_f 2 menuClean)" = 1 ] \
+  && [ "$(view_f 2 checkedClean)" = 0 ] && ok=1
+check "clean file: when the file cannot be loaded the diff is shown, the button is disabled with its tooltip, the menu item stays enabled and checked and switches the option off" "$ok"
+stop
+
+large_repo="$tmp/large-repo"
+init_repo "$large_repo"
+seq 1 20100 | sed 's/^/big /' > "$large_repo/big.txt"
+printf 'x\n' > "$large_repo/gone.txt"
+git -C "$large_repo" add -A
+git -C "$large_repo" commit -q -m init
+sed -i '' '5s/$/ changed/' "$large_repo/big.txt"
+file="big.txt"
+run "$large_repo" --clean-file --wait-ms 1500 --check-view --toggle-clean-file
+expect_log "edit-steps-done" 60 || true
+ok=0
+[ "$(view_f 1 clean)" = 0 ] && [ "$(view_f 1 button)" = disabled ] && [ "$(view_f 1 changed)" -gt 0 ] && [ "$(view_f 1 menuClean)" = 0 ] && ok=1
+check "clean file: a file too large for the full view stays a diff, the clean button is disabled and not lit" "$ok"
+stop
+rm "$large_repo/gone.txt"
+file="big.txt"
+run "$large_repo" --expand 1 --wait-ms 1500 --check-view --toggle-clean-file --wait-ms 1000 --check-view --toggle-clean-file --wait-ms 1000 --check-view
+expect_log "edit-steps-done" 60 || true
+ok=0
+[ "$(view_f 1 rows)" -gt 0 ] && [ "$(view_f 2 rows)" = "$(view_f 1 rows)" ] && [ "$(view_f 3 rows)" = "$(view_f 1 rows)" ] \
+  && [ "$(grep -c 'glance: diff-expand-ms=' "$log")" = 1 ] && ok=1
+check "clean file: toggling the option keeps the expanded context of a file too large for the full view" "$ok"
+stop
+file="gone.txt"
+run "$large_repo" --clean-file --wait-ms 800 --check-view --toggle-clean-file
+expect_log "edit-steps-done" 40 || true
+ok=0
+[ "$(view_f 1 clean)" = 0 ] && [ "$(view_f 1 button)" = hidden ] && [ "$(view_f 1 changed)" -gt 0 ] && [ "$(view_f 1 menuClean)" = 0 ] && ok=1
+check "clean file: a deleted file stays a diff and has no clean button" "$ok"
+stop
+file="c.txt"
+
+for variant in clean diff; do
+  flag="--toggle-clean-file"
+  [ "$variant" = clean ] && flag="--clean-file"
+  run "$clean_repo" --appearance light $flag --wait-ms 800 --snapshot "$shots/clean-file-changes-$variant.png" --capture
+  ok=0
+  expect_log "snapshot=" 30 && [ -s "$shots/clean-file-changes-$variant.png" ] && ! grep -q "edit-step-unsupported" "$log" && ok=1
+  check "screenshot of the working tree file as $variant" "$ok"
+  stop
+done
+git -C "$clean_repo" add -A
+git -C "$clean_repo" commit -q -m clean
+for variant in clean diff; do
+  flag="--toggle-clean-file"
+  [ "$variant" = clean ] && flag="--clean-file"
+  launch --repo "$clean_repo" --tab history --file c.txt --appearance light $flag --wait-ms 800 --snapshot "$shots/clean-file-history-$variant.png" --capture
+  ok=0
+  expect_log "snapshot=" 30 && [ -s "$shots/clean-file-history-$variant.png" ] && ! grep -q "edit-step-unsupported" "$log" && ok=1
+  check "screenshot of the History commit file as $variant" "$ok"
+  stop
+done
 unset file
 
 for mode in light dark; do

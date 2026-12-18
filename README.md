@@ -31,6 +31,8 @@ The core is written in Rust (gix for reads, the system `git` for checkout, fetch
 - Changes tab: working copy against HEAD, updated live.
 - History tab: commit list, per-commit file list and diffs.
 - Diffs with tree-sitter syntax highlighting, word-level change marks inside modified lines and context expansion. Select diff text with the mouse and copy it with ⌘C; long lines scroll sideways. Two arrows in the diff header (View, Next Change / Previous Change) jump to the next or previous change that is not on screen, with a counter like 2 / 5; the change stops a third of the way down and flashes briefly.
+- Clean file view: the whole file as it is after the change, with only the added and changed lines highlighted (see [Clean file](#clean-file)).
+- Open in Editor: a button in the top bar opens the worktree or repository, and the selected file, in the editor that fits the project (see [Open in Editor](#open-in-editor)).
 - Status filter on every changed files list.
 - Edit mode: change the whole file in place from its diff (see [Editing](#editing)).
 - Themes: light and dark themes from the View menu, plus your own as JSON files (View → Open Themes Folder).
@@ -144,6 +146,7 @@ open "glance://open?path=%2FUsers%2Fme%2Fproject&tab=changes"
 | ⌘1 / ⌘2 / ⌘3 | Changes / History / Review tab |
 | ⌘B | Show branches |
 | ⌘E | Edit the file |
+| ⌥⌘L | Show the clean file instead of the diff, or back |
 | ⌥⌘↓ / ⌥⌘↑ | Next / previous change in the diff (not in Edit mode) |
 | ⇧⌘O | Open the file in its default app |
 | ⌘P | Push |
@@ -151,10 +154,45 @@ open "glance://open?path=%2FUsers%2Fme%2Fproject&tab=changes"
 | ⇧⌘T | Fetch |
 | ⌘R | Refresh |
 | ⌃` | Open in Terminal |
+| ⇧⌘E | Open the worktree or repository, and the selected file, in the editor |
 | ⇧⌘F | Show in Finder |
 | ⌘, | Settings |
 
 Repository, Copy Path copies the repository path.
+
+## Clean file
+
+The button with a document icon in the diff header (before the full-file button), View, Show Clean File or ⌥⌘L shows the whole file as it is after the change: no deleted lines, one column of new line numbers and no +/- signs. Added and changed lines are highlighted green, and the changed words inside a modified line are highlighted stronger, as in the diff. The change counter and the next / previous change arrows (⌥⌘↓ / ⌥⌘↑) jump between the highlighted changes; a spot where lines were only deleted is not shown and not counted.
+
+It works on the Changes and History tabs only; it is not available on the Review tab, where the button is hidden and the menu item is disabled and the diff always stays a diff, so review comments keep their old and new line numbers. The choice is remembered between launches. The full-file button is hidden while the clean file is on. For a file too large for the full view (over 20,000 lines) the button is disabled; for a deleted or binary file it is hidden.
+
+## Open in Editor
+
+The button to the right of the folder button in the top bar opens the project in an editor. It shows the icon of the editor it will use; the arrow next to it opens the menu. The same is in the Repository menu: Open in <Editor> (⇧⌘E) and the Open in… submenu.
+
+It opens the selected worktree, or the repository when none is selected. If a file is selected on the Changes, History or Review tab and exists on disk, it is opened too; on the Review tab only when the review belongs to the opened repository.
+
+Glance looks at the repository root and one level of subfolders (skipping `node_modules`, build folders and similar) to guess the project type:
+
+| Project | Editors offered |
+|---|---|
+| Web (`package.json`) | WebStorm, VS Code, Cursor, Zed |
+| React Native (`react-native` in dependencies) | WebStorm, VS Code; Xcode on `ios/*.xcworkspace`, Android Studio on `android/` |
+| Xcode (`.xcworkspace`, `.xcodeproj`, `Package.swift`, XcodeGen `project.yml` with targets) | Xcode |
+| Android (Gradle) | Android Studio, IntelliJ IDEA |
+| Python | PyCharm, VS Code |
+| Rust | RustRover, VS Code, Zed |
+| Go | GoLand, VS Code |
+| Anything else | VS Code, Cursor, Zed, Sublime Text |
+
+The menu lists the matching editors that are installed first, then the other installed ones, then Other… to pick any app (it is added to the menu and opened). Supported editors: VS Code (and Insiders), Cursor, Zed, Sublime Text, WebStorm, IntelliJ IDEA, PyCharm, Android Studio, Xcode, RustRover, GoLand and Fleet. The editor you chose last is remembered for each repository and is what the button opens next time.
+
+How each editor is started:
+
+- JetBrains IDEs (and Android Studio): the app is started with the paths as arguments, and a running IDE takes them.
+- VS Code, Cursor, Zed and Sublime Text: through the command-line tool inside the app. If it is missing or fails, the app is opened the normal way.
+- Xcode: the project first, then the file, so the file lands in the project window.
+- Fleet and apps chosen with Other…: opened the normal way.
 
 ## Opening a single file
 

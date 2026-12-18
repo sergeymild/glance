@@ -143,6 +143,7 @@ final class ReviewDetail: NSViewController, NSSplitViewDelegate, NSPopoverDelega
     split.addSubview(files)
     split.addSubview(diffPane.view)
     diffPane.header.hasToggle = false
+    diffPane.header.allowsClean = false
     EditSteps.reviewPane = diffPane
     diffPane.table.review = ReviewActions(
       compose: { [weak self] in self?.review.compose($0) },

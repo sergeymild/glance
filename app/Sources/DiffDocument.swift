@@ -62,6 +62,7 @@ struct DiffDocument: Sendable {
   private(set) var annotations = DiffAnnotations.empty
   private var marked: Set<Int> = []
   private(set) var isFull = false
+  private(set) var clean = false
   var editable = false
   var readOnlyNote: String?
 
@@ -277,8 +278,12 @@ struct DiffDocument: Sendable {
     }
   }
 
-  mutating func fill(lines: [HighlightedLine], total: UInt32) {
-    guard canFill, total > 0, lines.count == Int(total), matches(lines) else { return }
+  var canClean: Bool {
+    canFill && total > 0
+  }
+
+  mutating func fill(lines: [HighlightedLine], total: UInt32, clean: Bool) {
+    guard canFill, total > 0, lines.count == Int(total), clean || matches(lines) else { return }
     let highlighted = hunks.contains { $0.lines.contains { !$0.tokens.isEmpty } }
     var result: [DiffLine] = []
     result.reserveCapacity(lines.count + 64)
@@ -290,7 +295,7 @@ struct DiffDocument: Sendable {
         result.append(
           DiffLine(
             kind: .context,
-            oldNo: UInt32(oldNext),
+            oldNo: clean ? nil : UInt32(oldNext),
             newNo: UInt32(newNext),
             text: line.text,
             highlights: [],
@@ -302,29 +307,44 @@ struct DiffDocument: Sendable {
         newNext += 1
       }
     }
-    for hunk in hunks {
-      guard let first = hunk.lines.first else { continue }
-      if let newNo = first.newNo {
-        context(Int(newNo) - newNext)
-      } else if let oldNo = first.oldNo {
-        context(Int(oldNo) - oldNext)
-      }
-      for line in hunk.lines {
-        result.append(line)
-        if let oldNo = line.oldNo {
-          oldNext = Int(oldNo) + 1
-        }
-        if let newNo = line.newNo {
-          newNext = Int(newNo) + 1
+    if clean {
+      context(lines.count)
+      for hunk in hunks {
+        for line in hunk.lines where line.kind == .added {
+          guard
+            let newNo = line.newNo,
+            result.indices.contains(Int(newNo) - 1),
+            result[Int(newNo) - 1].text == line.text
+          else { continue }
+          result[Int(newNo) - 1].kind = .added
+          result[Int(newNo) - 1].highlights = line.highlights
         }
       }
+    } else {
+      for hunk in hunks {
+        guard let first = hunk.lines.first else { continue }
+        if let newNo = first.newNo {
+          context(Int(newNo) - newNext)
+        } else if let oldNo = first.oldNo {
+          context(Int(oldNo) - oldNext)
+        }
+        for line in hunk.lines {
+          result.append(line)
+          if let oldNo = line.oldNo {
+            oldNext = Int(oldNo) + 1
+          }
+          if let newNo = line.newNo {
+            newNext = Int(newNo) + 1
+          }
+        }
+      }
+      context(lines.count - newNext + 1)
     }
-    context(lines.count - newNext + 1)
     hunks = [
       Hunk(
         header: "",
         oldStart: 1,
-        oldLines: UInt32(oldNext - 1),
+        oldLines: clean ? 0 : UInt32(oldNext - 1),
         newStart: 1,
         newLines: UInt32(lines.count),
         lines: result
@@ -332,6 +352,7 @@ struct DiffDocument: Sendable {
     ]
     self.total = lines.count
     isFull = true
+    self.clean = clean
     layout()
   }
 

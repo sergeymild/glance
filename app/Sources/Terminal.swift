@@ -14,11 +14,7 @@ enum Terminal {
   }
 
   static func open(_ path: String) {
-    NSWorkspace.shared.open(
-      [URL(fileURLWithPath: path, isDirectory: true)],
-      withApplicationAt: app,
-      configuration: NSWorkspace.OpenConfiguration()
-    )
+    Editors.open([URL(fileURLWithPath: path, isDirectory: true)], with: app)
   }
 }
 

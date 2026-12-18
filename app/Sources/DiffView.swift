@@ -73,6 +73,22 @@ final class DiffPaneController: NSViewController {
     header.onPrevChange = { [weak self] in self?.goChange(.prev) }
     header.onNextChange = { [weak self] in self?.goChange(.next) }
     table.nav.onChange = { [weak self] in self?.syncNav() }
+    table.onCleanState = { [weak self] in
+      guard let self else { return }
+      header.cleanState = table.cleanState
+    }
+  }
+
+  var cleanActive: Bool {
+    table.cleanActive
+  }
+
+  var cleanAvailable: Bool {
+    !header.cleanFile.isHidden && (header.cleanFile.isEnabled || table.cleanState == .failed)
+  }
+
+  var cleanChecked: Bool {
+    table.cleanActive || table.cleanState == .failed
   }
 
   var navState: DiffChangeState {
@@ -134,7 +150,7 @@ final class DiffPaneController: NSViewController {
     let showTable = text == nil && diff != nil
     table.isHidden = !showTable
     blank.isHidden = text != nil || showTable
-    header.fullFile.isHidden = !showTable
+    header.hasFileOptions = showTable
     if showTable, let diff {
       table.show(diff, onShown: onShown)
       table.setAnnotations(annotations)
@@ -150,7 +166,7 @@ final class DiffPaneController: NSViewController {
     table.isHidden = true
     message.isHidden = true
     blank.isHidden = true
-    header.fullFile.isHidden = true
+    header.hasFileOptions = false
     editor.isHidden = false
     guard let changes, changes.editRevision != editRevision else { return }
     editRevision = changes.editRevision
@@ -238,7 +254,7 @@ final class DiffPaneController: NSViewController {
     let point = { (row: Int, col: Int) in
       let rect = list.rect(ofRow: row)
       let offset = diff.document.map { diff.text(row, $0.rows[row]).layout.x(col) } ?? 0
-      return list.convert(NSPoint(x: DiffMetrics.textX(digits) + offset, y: rect.midY), to: nil)
+      return list.convert(NSPoint(x: DiffMetrics.textX(digits, clean: diff.document?.clean == true) + offset, y: rect.midY), to: nil)
     }
     let event = { (type: NSEvent.EventType, at: NSPoint, count: Int) in
       NSEvent.mouseEvent(
@@ -304,11 +320,15 @@ final class DiffPaneController: NSViewController {
 @MainActor
 enum DiffOptions {
   static let key = "diffFullFile"
-  static let changed = Notification.Name("diffFullFileChanged")
+  static let cleanKey = "diffCleanFile"
+  static let changed = Notification.Name("diffFileModeChanged")
 
   private static let launched: Void = {
     if LaunchArgs.current.fullFile {
       defaults.set(true, forKey: key)
+    }
+    if LaunchArgs.current.cleanFile {
+      defaults.set(true, forKey: cleanKey)
     }
   }()
 
@@ -319,6 +339,17 @@ enum DiffOptions {
     }
     set {
       defaults.set(newValue, forKey: key)
+      NotificationCenter.default.post(name: changed, object: nil)
+    }
+  }
+
+  static var cleanFile: Bool {
+    get {
+      _ = launched
+      return defaults.bool(forKey: cleanKey)
+    }
+    set {
+      defaults.set(newValue, forKey: cleanKey)
       NotificationCenter.default.post(name: changed, object: nil)
     }
   }
@@ -338,24 +369,26 @@ enum DiffMetrics {
   static let fontHeight = ceil(font.ascender - font.descender)
   static let numberHeight = ceil(numberFont.ascender - numberFont.descender)
 
-  static func oldWidth(_ digits: Int) -> CGFloat {
-    max(44, ceil(CGFloat(digits) * numberCharWidth) + 20)
+  static let cleanPad: CGFloat = 10
+
+  static func oldWidth(_ digits: Int, clean: Bool) -> CGFloat {
+    clean ? 0 : max(44, ceil(CGFloat(digits) * numberCharWidth) + 20)
   }
 
   static func newWidth(_ digits: Int) -> CGFloat {
     max(40, ceil(CGFloat(digits) * numberCharWidth) + 16)
   }
 
-  static func gutterWidth(_ digits: Int) -> CGFloat {
-    oldWidth(digits) + newWidth(digits)
+  static func gutterWidth(_ digits: Int, clean: Bool) -> CGFloat {
+    oldWidth(digits, clean: clean) + newWidth(digits)
   }
 
-  static func textX(_ digits: Int) -> CGFloat {
-    gutterWidth(digits) + signWidth
+  static func textX(_ digits: Int, clean: Bool) -> CGFloat {
+    gutterWidth(digits, clean: clean) + (clean ? cleanPad : signWidth)
   }
 
   static func width(_ doc: DiffDocument) -> CGFloat {
-    ceil(textX(doc.digits) + CGFloat(doc.columns) * charWidth + 16)
+    ceil(textX(doc.digits, clean: doc.clean) + CGFloat(doc.columns) * charWidth + 16)
   }
 
   static func height(_ row: DiffDocument.Row) -> CGFloat {
@@ -484,6 +517,28 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
   var document: DiffDocument? {
     didSet {
       nav.invalidate()
+      if EditMetrics.enabled {
+        var added = 0
+        var removed = 0
+        var words = 0
+        for row in document?.rows ?? [] {
+          guard case .line(let line) = row else { continue }
+          switch line.kind {
+          case .added: added += 1
+          case .removed: removed += 1
+          case .context: break
+          }
+          words += line.highlights.isEmpty ? 0 : 1
+        }
+        report("diff-doc clean=\(document?.clean == true ? 1 : 0) rows=\(document?.rows.count ?? 0) changed=\(added + removed) added=\(added) removed=\(removed) words=\(words)")
+      }
+    }
+  }
+  var onCleanState: (() -> Void)?
+  private(set) var cleanState = CleanState.off {
+    didSet {
+      guard cleanState != oldValue else { return }
+      onCleanState?()
     }
   }
   var onDoubleClick: ((Int) -> Void)?
@@ -502,6 +557,19 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
   var task: Task<Void, Never>?
   private var autoExpanded = false
   private var busy = false
+  private var wasClean = false
+  private var appliedFull = false
+
+  enum CleanState {
+    case off
+    case loading
+    case on
+    case failed
+  }
+
+  var cleanActive: Bool {
+    cleanState == .loading || cleanState == .on
+  }
 
   init() {
     super.init(frame: .zero)
@@ -523,7 +591,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     table.setAccessibilityIdentifier("diff.view")
     table.owner = self
     documentView = table
-    NotificationCenter.default.addObserver(self, selector: #selector(fullFileChanged), name: DiffOptions.changed, object: nil)
+    NotificationCenter.default.addObserver(self, selector: #selector(fileModeChanged), name: DiffOptions.changed, object: nil)
     postsFrameChangedNotifications = true
     NotificationCenter.default.addObserver(self, selector: #selector(widthChanged), name: NSView.frameDidChangeNotification, object: self)
     contentView.postsBoundsChangedNotifications = true
@@ -540,12 +608,20 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
   }
 
   func show(_ next: DiffDocument, onShown: @escaping @MainActor () -> Void) {
-    guard document?.id != next.id else { return }
+    guard document?.id != next.id, base?.id != next.id else { return }
     let samePlace = document?.path == next.path && document?.commitId == next.commitId
+    let clean = DiffOptions.cleanFile && next.canClean && review == nil
+    let keep = clean && samePlace && document?.clean == true
+    let anchor = keep ? topLineNumber() : nil
+    wasClean = clean
+    appliedFull = DiffOptions.fullFile
+    cleanState = clean ? .loading : .off
     task?.cancel()
     task = nil
     base = next
-    document = next
+    if !keep {
+      document = clean ? nil : next
+    }
     annotations = .empty
     clearTextSelection()
     cache.removeAll()
@@ -554,8 +630,8 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     if !samePlace {
       table.scroll(.zero)
     }
-    if DiffOptions.fullFile {
-      fillFull()
+    if clean || DiffOptions.fullFile {
+      fillFull(anchor: anchor, clean: clean)
     } else {
       autoExpand()
     }
@@ -573,15 +649,26 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     nav.refresh()
   }
 
-  @objc private func fullFileChanged() {
+  @objc private func fileModeChanged() {
     guard let base else { return }
+    let clean = DiffOptions.cleanFile && base.canClean && review == nil
+    let full = DiffOptions.fullFile
+    guard clean != wasClean || full != appliedFull || cleanState == .failed else { return }
     task?.cancel()
     task = nil
-    if DiffOptions.fullFile {
-      fillFull()
+    let anchor = topLineNumber()
+    let left = wasClean && !clean
+    wasClean = clean
+    appliedFull = full
+    cleanState = clean ? .loading : .off
+    if clean {
+      fillFull(anchor: anchor, clean: true)
       return
     }
-    let anchor = topLineNumber()
+    if DiffOptions.fullFile {
+      fillFull(anchor: left ? anchor : nil, clean: false)
+      return
+    }
     document = base
     clearTextSelection()
     cache.removeAll()
@@ -676,27 +763,60 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     reflectScrolledClipView(contentView)
   }
 
-  private func fillFull() {
-    guard let current = document, current.canFill, let source = current.source else { return }
+  private func fallBack() {
+    cleanState = .failed
+    if document == nil || document?.clean == true {
+      document = base
+      clearTextSelection()
+      cache.removeAll()
+      resize()
+      table.reloadData()
+    }
+    if DiffOptions.fullFile {
+      fillFull(anchor: nil, clean: false)
+    } else {
+      autoExpanded = false
+      autoExpand()
+    }
+  }
+
+  private func fillFull(anchor: UInt32?, clean: Bool) {
+    guard let current = base, current.canFill, let source = current.source else {
+      if clean {
+        fallBack()
+      }
+      return
+    }
     let id = current.id
     let start = ContinuousClock.now
+    let fails = clean && LaunchArgs.current.failCleanFill
     task = Task {
       let lines = await Task.detached {
-        try? source.repo.fileLines(id: source.rev, path: source.path, side: .new, start: 1, count: UInt32.max)
+        fails ? nil : try? source.repo.fileLines(id: source.rev, path: source.path, side: .new, start: 1, count: UInt32.max)
       }.value
-      guard !Task.isCancelled, let lines, var next = self.document, next.id == id else { return }
-      next.fill(lines: lines.lines, total: lines.total)
-      guard next.isFull else { return }
+      guard !Task.isCancelled, var next = self.base, next.id == id else { return }
+      if let lines {
+        next.fill(lines: lines.lines, total: lines.total, clean: clean)
+      }
+      guard let lines, next.isFull else {
+        if clean {
+          fallBack()
+        }
+        return
+      }
       let target = next.rows.firstIndex { row in
         guard case .line(let line) = row else { return false }
         return line.kind != .context
       }
       document = next
+      cleanState = clean ? .on : .off
       clearTextSelection()
       cache.removeAll()
       resize()
       table.reloadData()
-      if let target {
+      if let anchor {
+        scrollToLine(anchor)
+      } else if !clean, let target {
         let y = table.rect(ofRow: max(0, target - 3)).minY
         contentView.scroll(to: NSPoint(x: 0, y: y))
         reflectScrolledClipView(contentView)
@@ -711,7 +831,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     for (index, row) in document.rows.enumerated() {
       guard case .line(let line) = row, line.noNewline else { continue }
       let text = text(index, row)
-      width = max(width, ceil(DiffMetrics.textX(document.digits) + text.width + DiffMetrics.noNewlineWidth + 16))
+      width = max(width, ceil(DiffMetrics.textX(document.digits, clean: document.clean) + text.width + DiffMetrics.noNewlineWidth + 16))
     }
     column.minWidth = width
     fit()
@@ -859,7 +979,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
   }
 
   private func cardWidth(_ document: DiffDocument) -> CGFloat {
-    ReviewMetrics.width(visible: contentSize.width, inset: DiffMetrics.gutterWidth(document.digits) + 8)
+    ReviewMetrics.width(visible: contentSize.width, inset: DiffMetrics.gutterWidth(document.digits, clean: document.clean) + 8)
   }
 
   @objc private func widthChanged() {
@@ -888,10 +1008,11 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
   }
 
   func setAnnotations(_ next: DiffAnnotations) {
-    guard next != annotations, let current = document else { return }
+    guard next != annotations else { return }
     annotations = next
     annotatedWidth = contentSize.width
     base?.annotate(next)
+    guard let current = document else { return }
     var updated = current
     updated.annotate(next)
     let visible = table.rows(in: table.visibleRect)
@@ -995,7 +1116,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
   private func index(atX x: CGFloat, row: Int) -> Int {
     guard let document, document.rows.indices.contains(row) else { return 0 }
     let line = text(row, document.rows[row])
-    let local = x - DiffMetrics.textX(document.digits)
+    let local = x - DiffMetrics.textX(document.digits, clean: document.clean)
     guard local > 0 else { return 0 }
     return line.layout.index(atX: local)
   }
@@ -1036,7 +1157,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
       edit(row: row)
       return
     }
-    guard point.x >= DiffMetrics.textX(document.digits), isLine(row) else {
+    guard point.x >= DiffMetrics.textX(document.digits, clean: document.clean), isLine(row) else {
       clearTextSelection()
       return
     }
@@ -1182,7 +1303,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
 
   func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
     guard let document else { return nil }
-    let inset = DiffMetrics.gutterWidth(document.digits) + 8
+    let inset = DiffMetrics.gutterWidth(document.digits, clean: document.clean) + 8
     let width = cardWidth(document)
     switch document.rows[row] {
     case .editor(let composer):
@@ -1207,6 +1328,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     let view = tableView.makeView(withIdentifier: id, owner: nil) as? DiffLineView
       ?? (review == nil ? DiffLineView(id) : ReviewLineView(id))
     view.digits = document.digits
+    view.clean = document.clean
     view.row = document.rows[row]
     view.text = text(row, document.rows[row])
     view.last = row == document.rows.count - 1
@@ -1398,6 +1520,7 @@ private class DiffLineView: NSView {
     }
   }
   var digits = 3
+  var clean = false
   var text: DiffText?
   var last = false
   var onPress: ((ExpandButton) -> Void)?
@@ -1488,7 +1611,7 @@ private class DiffLineView: NSView {
       addSubview(button)
       buttons.append(button)
     }
-    let width = DiffMetrics.gutterWidth(digits)
+    let width = DiffMetrics.gutterWidth(digits, clean: clean)
     for (i, button) in buttons.enumerated() {
       guard i < specs.count else {
         button.isHidden = true
@@ -1526,9 +1649,9 @@ private class DiffLineView: NSView {
 
   override func draw(_ dirtyRect: NSRect) {
     guard let row else { return }
-    let oldW = DiffMetrics.oldWidth(digits)
-    let gutterW = DiffMetrics.gutterWidth(digits)
-    let textX = DiffMetrics.textX(digits)
+    let oldW = DiffMetrics.oldWidth(digits, clean: clean)
+    let gutterW = DiffMetrics.gutterWidth(digits, clean: clean)
+    let textX = DiffMetrics.textX(digits, clean: clean)
     let h = bounds.height
     let y = floor((h - DiffMetrics.fontHeight) / 2)
 
@@ -1562,7 +1685,7 @@ private class DiffLineView: NSView {
       if let new = line.newNo {
         drawNumber(new, right: gutterW - 10, y: numberY, color: numberColor)
       }
-      if !sign.isEmpty {
+      if !sign.isEmpty && !clean {
         let attrs: [NSAttributedString.Key: Any] = [.font: DiffMetrics.font, .foregroundColor: numberColor]
         let w = (sign as NSString).size(withAttributes: attrs).width
         (sign as NSString).draw(at: NSPoint(x: gutterW + (DiffMetrics.signWidth - w) / 2, y: y), withAttributes: attrs)
@@ -1660,7 +1783,7 @@ private final class ReviewLineView: DiffLineView {
   }
 
   private func inGutter(_ point: NSPoint) -> Bool {
-    point.x < DiffMetrics.gutterWidth(digits)
+    point.x < DiffMetrics.gutterWidth(digits, clean: clean)
   }
 
   private var isLine: Bool {

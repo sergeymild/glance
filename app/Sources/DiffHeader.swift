@@ -12,6 +12,12 @@ final class DiffHeader: NSView {
     id: "diff.fullFileToggle",
     size: 13
   )
+  let cleanFile = IconButton(
+    symbol: "doc.plaintext",
+    label: "Show Clean File",
+    id: "diff.cleanFileToggle",
+    size: 13
+  )
   let prevChange = IconButton(symbol: "chevron.up", label: "Previous Change", id: "diff.prevChange", size: 12)
   let nextChange = IconButton(symbol: "chevron.down", label: "Next Change", id: "diff.nextChange", size: 12)
   let save = IconButton(symbol: "square.and.arrow.down", label: "Save", id: "diff.save", size: 13)
@@ -33,6 +39,21 @@ final class DiffHeader: NSView {
       leading.constant = hasToggle ? 8 : 16
     }
   }
+  var hasFileOptions = false {
+    didSet {
+      syncFileOptions()
+    }
+  }
+  var allowsClean = true {
+    didSet {
+      syncFileOptions()
+    }
+  }
+  var cleanState = DiffTableView.CleanState.off {
+    didSet {
+      syncFileMode()
+    }
+  }
   var inChanges = false {
     didSet {
       openInEditor.isHidden = !inChanges || !opensExternally
@@ -50,6 +71,7 @@ final class DiffHeader: NSView {
   private var leading: NSLayoutConstraint!
   private var counted: (UUID, Int, Int)?
   private var tooLarge = false
+  private var canClean = false
   private var opensExternally = false
   private let spacer = NSView()
   private var statsWanted = false
@@ -79,7 +101,10 @@ final class DiffHeader: NSView {
     openInEditor.action = #selector(AppDelegate.openInEditor)
     fullFile.isHidden = true
     fullFile.target = self
-    fullFile.action = #selector(onFullFilePress)
+    fullFile.action = #selector(onFileModePress)
+    cleanFile.isHidden = true
+    cleanFile.target = self
+    cleanFile.action = #selector(onFileModePress)
     for button in [prevChange, nextChange] {
       button.isHidden = true
       button.target = self
@@ -92,8 +117,8 @@ final class DiffHeader: NSView {
     counter.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
     counter.setAccessibilityIdentifier("diff.changeCounter")
     counter.cell?.setAccessibilityIdentifier("diff.changeCounter")
-    NotificationCenter.default.addObserver(self, selector: #selector(syncFullFile), name: DiffOptions.changed, object: nil)
-    syncFullFile()
+    NotificationCenter.default.addObserver(self, selector: #selector(syncFileMode), name: DiffOptions.changed, object: nil)
+    syncFileMode()
     note.isHidden = true
     note.font = .systemFont(ofSize: 11.5)
     note.textColor = Theme.muted
@@ -108,7 +133,7 @@ final class DiffHeader: NSView {
     stats.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
     spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
     spacer.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-    let row = NSStackView(views: [toggle, badge, path, dot, spinner, stats, note, spacer, edit, save, openInEditor, counter, prevChange, nextChange, fullFile])
+    let row = NSStackView(views: [toggle, badge, path, dot, spinner, stats, note, spacer, edit, save, openInEditor, counter, prevChange, nextChange, cleanFile, fullFile])
     row.orientation = .horizontal
     row.alignment = .centerY
     row.spacing = 8
@@ -141,6 +166,8 @@ final class DiffHeader: NSView {
       prevChange.heightAnchor.constraint(equalToConstant: 26),
       nextChange.widthAnchor.constraint(equalToConstant: 22),
       nextChange.heightAnchor.constraint(equalToConstant: 26),
+      cleanFile.widthAnchor.constraint(equalToConstant: 28),
+      cleanFile.heightAnchor.constraint(equalToConstant: 26),
       fullFile.widthAnchor.constraint(equalToConstant: 28),
       fullFile.heightAnchor.constraint(equalToConstant: 26),
       badge.widthAnchor.constraint(equalToConstant: 18),
@@ -172,19 +199,49 @@ final class DiffHeader: NSView {
     onNextChange?()
   }
 
-  @objc private func onFullFilePress() {
-    DiffOptions.fullFile.toggle()
+  @objc private func onFileModePress(_ sender: NSButton) {
+    if sender === cleanFile {
+      DiffOptions.cleanFile.toggle()
+    } else {
+      DiffOptions.fullFile.toggle()
+    }
   }
 
-  @objc private func syncFullFile() {
-    let on = DiffOptions.fullFile
-    let label = on ? "Show Changes Only" : "Show Full File"
-    let symbol = on ? "text.line.first.and.arrowtriangle.forward" : "arrow.up.and.down.text.horizontal"
+  private func syncFileOptions() {
+    cleanFile.isHidden = !hasFileOptions || !allowsClean || !(canClean || tooLarge)
+    cleanFile.isEnabled = !tooLarge && cleanState != .failed
+    cleanFile.alphaValue = cleanFile.isEnabled ? 1 : 0.4
+    fullFile.isHidden = !hasFileOptions || cleanActive
+  }
+
+  private var cleanActive: Bool {
+    cleanState == .loading || cleanState == .on
+  }
+
+  private func style(_ button: IconButton, symbol: String, label: String, on: Bool, note: String? = nil) {
     let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
-    fullFile.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?.withSymbolConfiguration(config)
-    fullFile.toolTip = tooLarge ? "File is too large for full view" : label
-    fullFile.setAccessibilityLabel(label)
-    fullFile.restTint = on ? Theme.accent : Theme.muted
+    button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?.withSymbolConfiguration(config)
+    button.toolTip = tooLarge ? "File is too large for full view" : note ?? label
+    button.setAccessibilityLabel(label)
+    button.restTint = on ? Theme.accent : Theme.muted
+  }
+
+  @objc private func syncFileMode() {
+    let full = DiffOptions.fullFile
+    style(
+      fullFile,
+      symbol: full ? "text.line.first.and.arrowtriangle.forward" : "arrow.up.and.down.text.horizontal",
+      label: full ? "Show Changes Only" : "Show Full File",
+      on: full
+    )
+    style(
+      cleanFile,
+      symbol: "doc.plaintext",
+      label: cleanActive ? "Show Diff" : "Show Clean File",
+      on: cleanActive && !tooLarge,
+      note: cleanState == .failed ? "The clean file could not be loaded" : nil
+    )
+    syncFileOptions()
   }
 
   func show(
@@ -227,7 +284,8 @@ final class DiffHeader: NSView {
       return
     }
     tooLarge = diff?.fullFileTooLarge ?? false
-    syncFullFile()
+    canClean = diff?.canClean ?? false
+    syncFileMode()
     path.isHidden = false
     badge.isHidden = file == nil
     badge.item = file

@@ -159,7 +159,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     #selector(toggleCommitFiles), #selector(save), #selector(toggleEdit), #selector(openInEditor),
     #selector(push), #selector(pull), #selector(fetch), #selector(openRepo), #selector(switchRepo),
     #selector(importDesktop), #selector(showChanges), #selector(showHistory), #selector(toggleFullFile),
-    #selector(nextChange), #selector(prevChange)
+    #selector(toggleCleanFile), #selector(nextChange), #selector(prevChange), #selector(openProjectEditor),
+    #selector(chooseEditor)
   ]
 
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
@@ -173,6 +174,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
       return false
     }
     switch item.action {
+    case #selector(chooseEditor):
+      return model.editors.root != nil
+    case #selector(openProjectEditor):
+      item.title = model.editors.primary.map { "Open in \($0.app.name)" } ?? "Open in Editor"
+      return model.repo != nil && model.editors.primary != nil
     case #selector(showBranches), #selector(refresh), #selector(openTerminal), #selector(showFinder), #selector(copyPath):
       if item.action == #selector(openTerminal) {
         item.title = "Open in \(Terminal.name)"
@@ -186,7 +192,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
       return controller != nil && model.tab == .history && model.detail != nil
     case #selector(toggleFullFile):
       item.state = DiffOptions.fullFile ? .on : .off
-      return true
+      return DiffPaneController.active?.cleanActive != true
+    case #selector(toggleCleanFile):
+      item.state = DiffPaneController.active?.cleanChecked == true ? .on : .off
+      return DiffPaneController.active?.cleanAvailable == true
     case #selector(nextChange):
       return DiffPaneController.active?.navState.canNext == true
     case #selector(prevChange):
@@ -243,7 +252,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     let url = URL(fileURLWithPath: root).appending(path: path)
     model.changes.requestLeave("open") {
       report("open-external path=\(url.path)")
-      if !CommandLine.arguments.contains("--log-open-external") {
+      if !LaunchArgs.current.logOpenExternal {
         NSWorkspace.shared.open(url)
       }
     }
@@ -295,6 +304,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     DiffOptions.fullFile.toggle()
   }
 
+  @objc func toggleCleanFile(_ sender: Any?) {
+    DiffOptions.cleanFile.toggle()
+  }
+
   @objc func nextChange(_ sender: Any?) {
     DiffPaneController.active?.goChange(.next)
   }
@@ -333,5 +346,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
   @objc func copyPath(_ sender: Any?) {
     model.copyPath()
+  }
+
+  @objc func chooseEditor(_ sender: Any?) {}
+
+  @objc func openProjectEditor(_ sender: Any?) {
+    model.editors.openPrimary()
   }
 }

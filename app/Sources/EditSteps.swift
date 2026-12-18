@@ -116,6 +116,8 @@ enum EditSteps {
       let pressed = row.accessibilityPerformPress()
       try? await Task.sleep(for: .milliseconds(200))
       return pressed
+    case .editor(let spec):
+      return await editor(spec)
     case .answer(let name):
       return await answer(name)
     case .waitMs(let ms):
@@ -209,6 +211,9 @@ enum EditSteps {
     case .toggleFullFile:
       DiffOptions.fullFile.toggle()
       return true
+    case .toggleCleanFile:
+      DiffOptions.cleanFile.toggle()
+      return true
     case .nextChange, .prevChange:
       let down = step == .nextChange
       let action = down ? #selector(AppDelegate.nextChange) : #selector(AppDelegate.prevChange)
@@ -228,6 +233,9 @@ enum EditSteps {
       return true
     case .checkNav:
       report("diff-nav \(navSummary())")
+      return true
+    case .checkView:
+      report("diff-view \(viewSummary())")
       return true
     case .focusDiff:
       guard let pane = DiffPaneController.active, let window = pane.view.window else { return false }
@@ -671,6 +679,53 @@ enum EditSteps {
     return String(format: "%.1f", Double(info.phys_footprint) / 1_048_576)
   }
 
+  private static func viewSummary() -> String {
+    let delegate = NSApp.delegate as? AppDelegate
+    func menu(_ action: Selector) -> Int {
+      guard let item = menuItem(action, in: NSApp.mainMenu), delegate?.validateMenuItem(item) == true else { return 0 }
+      return 1
+    }
+    guard let pane = DiffPaneController.active else {
+      return [
+        "pane=none",
+        "menuFull=\(menu(#selector(AppDelegate.toggleFullFile)))",
+        "menuClean=\(menu(#selector(AppDelegate.toggleCleanFile)))"
+      ].joined(separator: " ")
+    }
+    let header = pane.header
+    let button: String
+    if header.cleanFile.isHidden {
+      button = "hidden"
+    } else if !header.cleanFile.isEnabled {
+      button = "disabled"
+    } else {
+      button = pane.cleanActive ? "on" : "off"
+    }
+    let rows = pane.table.document?.rows ?? []
+    var changed = 0
+    var hunks = 0
+    for row in rows {
+      switch row {
+      case .hunk: hunks += 1
+      case .line(let line): changed += line.kind == .context ? 0 : 1
+      default: break
+      }
+    }
+    return [
+      "top=\(pane.table.topLineNumber().map(String.init) ?? "-")",
+      "clean=\(pane.table.document?.clean == true ? 1 : 0)",
+      "rows=\(rows.count)",
+      "changed=\(changed)",
+      "hunks=\(hunks)",
+      "button=\(button)",
+      "full=\(header.fullFile.isHidden ? "hidden" : "shown")",
+      "menuFull=\(menu(#selector(AppDelegate.toggleFullFile)))",
+      "menuClean=\(menu(#selector(AppDelegate.toggleCleanFile)))",
+      "checkedClean=\(menuItem(#selector(AppDelegate.toggleCleanFile), in: NSApp.mainMenu)?.state == .on ? 1 : 0)",
+      "tip=\((header.cleanFile.toolTip ?? "").replacingOccurrences(of: " ", with: "_"))"
+    ].joined(separator: " ")
+  }
+
   private static func navSummary() -> String {
     guard let pane = DiffPaneController.active else { return "pane=none" }
     let header = pane.header
@@ -762,6 +817,46 @@ enum EditSteps {
 
   private static func workdirFile(_ path: String) -> URL? {
     LaunchArgs.current.repo.map { URL(fileURLWithPath: $0).appending(path: path) }
+  }
+
+  private static func editor(_ spec: String) async -> Bool {
+    guard let model else { return false }
+    let editors = model.editors
+    let immediate = spec.hasSuffix("-now")
+    var waited = 0
+    while waited < 100 {
+      let synced = editors.root == model.editorRoot
+      let scanned = immediate || editors.root == nil || editors.scanned == editors.root
+      if synced && scanned {
+        break
+      }
+      try? await Task.sleep(for: .milliseconds(100))
+      waited += 1
+    }
+    switch spec {
+    case "menu", "menu-now":
+      editors.dump()
+      NSApp.windows.lazy.compactMap { $0.contentView.flatMap(editorButton) }.first?.reportPopup()
+    case "click", "click-now":
+      report("editor-click primary=\(editors.primary?.key ?? "none")")
+      editors.openPrimary()
+    case _ where spec.hasPrefix("other:"):
+      guard let app = Editors.app(at: URL(fileURLWithPath: String(spec.dropFirst(6)))) else { return false }
+      editors.add(app)
+    case _ where spec.hasPrefix("pick:"):
+      guard let entry = editors.entry(key: String(spec.dropFirst(5))) else { return false }
+      editors.open(entry)
+    default:
+      return false
+    }
+    return true
+  }
+
+  private static func editorButton(in view: NSView) -> EditorButton? {
+    if let button = view as? EditorButton {
+      return button
+    }
+    return view.subviews.lazy.compactMap(editorButton).first
   }
 
   private static func syncedGit() async -> GitModel? {

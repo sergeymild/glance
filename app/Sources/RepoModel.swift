@@ -18,6 +18,7 @@ final class RepoModel {
   let changes = ChangesModel()
   let git = GitModel()
   let modules = ModuleModel()
+  let editors = EditorModel()
   let review = ReviewModel()
   private(set) var tab = RepoTab.changes
   var pickerShown = false {
@@ -80,6 +81,9 @@ final class RepoModel {
     guard !started else { return }
     started = true
     let args = LaunchArgs.current
+    editors.file = { [weak self] in
+      self?.editorFile
+    }
     git.onChanged = { [weak self] in
       self?.reload()
     }
@@ -90,6 +94,9 @@ final class RepoModel {
     EditSteps.model = self
     git.onFetched = { [weak self] in
       self?.review.fetched()
+    }
+    git.onWorktrees = { [weak self] in
+      self?.syncEditors()
     }
     git.onOpenWorktree = { [weak self] path in
       self?.open(path: path, started: .now)
@@ -332,6 +339,7 @@ final class RepoModel {
     historyFilter = historyFilters[path] ?? []
     changes.attach(opened.repo, filter: changesFilters[path] ?? [], started: begin, prefetched: opened.changes)
     git.attach(opened.repo, keep: keep)
+    syncEditors()
     modules.attach(path)
     review.attach(opened.repo, path: path, current: opened.head.branch)
     branch = opened.head.branch ?? String(opened.head.sha.prefix(9))
@@ -414,6 +422,22 @@ final class RepoModel {
     changes.refresh()
     git.refresh(branches: true)
     refreshHistory()
+  }
+
+  var editorFile: String? {
+    switch tab {
+    case .changes: changes.selectedPath
+    case .history: selectedPath
+    case .review: review.repoPath == path ? review.selectedFile?.path : nil
+    }
+  }
+
+  var editorRoot: String? {
+    repo == nil ? nil : git.currentWorktree?.path ?? path
+  }
+
+  private func syncEditors() {
+    editors.sync(root: editorRoot, repo: path)
   }
 
   func showInFinder() {
@@ -499,6 +523,7 @@ final class RepoModel {
     diffTask?.cancel()
     repo = nil
     path = nil
+    syncEditors()
     name = ""
     branch = nil
     commits = []

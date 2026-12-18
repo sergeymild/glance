@@ -54,11 +54,13 @@ enum EditStep: Equatable {
   case captureTo(String)
   case activate
   case toggleFullFile
+  case toggleCleanFile
   case nextChange
   case prevChange
   case pressNextChange
   case pressPrevChange
   case checkNav
+  case checkView
   case focusDiff
   case scrollDiff(Int)
   case openInEditor
@@ -101,6 +103,7 @@ enum EditStep: Equatable {
   case reportMemory
   case clickTask(Int)
   case clickLink(Int)
+  case editor(String)
 
   var name: String {
     switch self {
@@ -157,14 +160,17 @@ enum EditStep: Equatable {
     case .captureTo: "capture-to"
     case .activate: "activate"
     case .toggleFullFile: "toggle-full-file"
+    case .toggleCleanFile: "toggle-clean-file"
     case .nextChange: "next-change"
     case .prevChange: "prev-change"
     case .pressNextChange: "press-next-change"
     case .pressPrevChange: "press-prev-change"
     case .checkNav: "check-nav"
+    case .checkView: "check-view"
     case .focusDiff: "focus-diff"
     case .scrollDiff: "scroll-diff"
     case .openInEditor: "open-in-editor"
+    case .editor: "editor"
     case .openRepo: "open-repo"
     case .reviewSelect: "review-select"
     case .reviewComment: "review-comment"
@@ -213,7 +219,7 @@ enum EditStep: Equatable {
     case .reviewReply(let index, let text), .reviewSetText(let index, let text): "\(index) \(text)"
     case .reviewComment(let spec, let text): "\(spec) \(text)"
     case .type(let text): text
-    case .switchFile(let value), .selectText(let value), .selectCommit(let value), .doubleClickText(let value), .tripleClickText(let value), .find(let value), .select(let value), .selectLines(let value), .openRepo(let value), .reviewSelect(let value), .reviewRunAgent(let value, _), .reviewGutter(let value), .reviewType(let value), .reviewPress(let value), .reviewBranch(let value), .reviewAccount(let value), .reviewAddAccountFolder(let value), .reviewRemoveAccountFolder(let value), .reviewSubmit(let value), .waitFile(let value), .reviewSummary(let value), .checkout(let value), .switchTab(let value), .setFilter(let value), .pressFilter(let value), .captureTo(let value), .answer(let value), .externalWrite(let value), .externalDelete(let value), .saveTwice(let value), .dumpText(let value), .dumpStyle(let value), .dumpTable(let value), .clickCell(let value), .findType(let value), .burst(let value), .target(let value): value
+    case .switchFile(let value), .selectText(let value), .selectCommit(let value), .doubleClickText(let value), .tripleClickText(let value), .find(let value), .select(let value), .selectLines(let value), .openRepo(let value), .reviewSelect(let value), .reviewRunAgent(let value, _), .reviewGutter(let value), .reviewType(let value), .reviewPress(let value), .reviewBranch(let value), .reviewAccount(let value), .reviewAddAccountFolder(let value), .reviewRemoveAccountFolder(let value), .reviewSubmit(let value), .waitFile(let value), .reviewSummary(let value), .checkout(let value), .switchTab(let value), .setFilter(let value), .pressFilter(let value), .captureTo(let value), .answer(let value), .externalWrite(let value), .externalDelete(let value), .saveTwice(let value), .dumpText(let value), .dumpStyle(let value), .dumpTable(let value), .clickCell(let value), .findType(let value), .burst(let value), .target(let value), .editor(let value): value
     default: ""
     }
   }
@@ -252,11 +258,18 @@ struct LaunchArgs {
   var expand = 0
   var collapse: String?
   var fullFile = false
+  var cleanFile = false
+  var failCleanFill = false
   var edits: [String] = []
   var markdownPlain = false
   var editAnySize = false
   var steps: [EditStep] = []
   var typeGapMs = 0
+  var logOpenExternal = false
+  var fakeEditors: Set<String>?
+  var fakeEditorsDir: String?
+  var editorScanDelayMs = 0
+  var fakeRunningEditors: Set<String>?
   var parseError: String?
 
   static let current = parse(CommandLine.arguments)
@@ -567,6 +580,12 @@ struct LaunchArgs {
         case "--review-select": result.steps.append(.reviewSelect(value))
         default: result.steps.append(.answer(value))
         }
+      case "--editor":
+        guard let value else {
+          result.parseError = "--editor needs menu, menu-now, click, click-now, pick:<key> or other:<path>"
+          return result
+        }
+        result.steps.append(.editor(value))
       case "--escape":
         result.steps.append(.escape)
         i += 1
@@ -624,13 +643,18 @@ struct LaunchArgs {
         result.steps.append(.toggleFullFile)
         i += 1
         continue
-      case "--next-change", "--prev-change", "--press-next-change", "--press-prev-change", "--check-nav", "--focus-diff":
+      case "--toggle-clean-file":
+        result.steps.append(.toggleCleanFile)
+        i += 1
+        continue
+      case "--next-change", "--prev-change", "--press-next-change", "--press-prev-change", "--check-nav", "--check-view", "--focus-diff":
         let steps: [String: EditStep] = [
           "--next-change": .nextChange,
           "--prev-change": .prevChange,
           "--press-next-change": .pressNextChange,
           "--press-prev-change": .pressPrevChange,
           "--check-nav": .checkNav,
+          "--check-view": .checkView,
           "--focus-diff": .focusDiff
         ]
         if let step = steps[args[i]] {
@@ -714,10 +738,30 @@ struct LaunchArgs {
         result.fullFile = true
         i += 1
         continue
+      case "--clean-file":
+        result.cleanFile = true
+        i += 1
+        continue
+      case "--fail-clean-fill":
+        result.failCleanFill = true
+        i += 1
+        continue
       case "--dump-menu":
         result.dumpMenu = true
         i += 1
         continue
+      case "--log-open-external":
+        result.logOpenExternal = true
+        i += 1
+        continue
+      case "--fake-editors":
+        result.fakeEditors = value.map { Set($0.split(separator: ",").map(String.init)) }
+      case "--fake-editors-dir":
+        result.fakeEditorsDir = value
+      case "--fake-running-editors":
+        result.fakeRunningEditors = value.map { Set($0.split(separator: ",").map(String.init)) }
+      case "--editor-scan-delay-ms":
+        result.editorScanDelayMs = value.flatMap { Int($0) } ?? 0
       default:
         i += 1
         continue

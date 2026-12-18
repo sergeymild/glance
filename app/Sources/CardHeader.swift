@@ -316,6 +316,7 @@ final class CardHeader: NSView {
   private let fetchedField = NSTextField(labelWithString: "")
   private let openButton = IconButton(symbol: "folder", label: "Open Repository", id: "header.open", size: 12)
   private let moreButton = IconButton(symbol: "ellipsis", label: "More", id: "header.more", size: 12)
+  private let editorButton: EditorButton
   private var repoSlot: PopoverSlot?
   private var moduleSlot: PopoverSlot?
   private var worktreeSlot: PopoverSlot?
@@ -324,6 +325,7 @@ final class CardHeader: NSView {
 
   init(model: RepoModel) {
     self.model = model
+    editorButton = EditorButton(model: model.editors)
     super.init(frame: .zero)
     translatesAutoresizingMaskIntoConstraints = false
     let left = NSStackView(views: [repoPill, modulePill, worktreePill, branchPill])
@@ -331,7 +333,7 @@ final class CardHeader: NSView {
     left.alignment = .centerY
     left.spacing = 6
     left.translatesAutoresizingMaskIntoConstraints = false
-    let right = NSStackView(views: [fetchedField, syncPill, openButton, moreButton])
+    let right = NSStackView(views: [fetchedField, syncPill, openButton, editorButton, moreButton])
     right.orientation = .horizontal
     right.alignment = .centerY
     right.spacing = 6
@@ -450,6 +452,7 @@ final class CardHeader: NSView {
     )
     branchPill.isHidden = !hasRepo
     branchPill.apply(branchState(git))
+    editorButton.apply(model.editors.primary, visible: hasRepo)
     let remote = git.sync?.remote
     let sync = git.sync
     let showsSync = hasRepo && remote != nil

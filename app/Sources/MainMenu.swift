@@ -123,6 +123,7 @@ enum MainMenu {
       item("Hide Commit Files", #selector(AppDelegate.toggleCommitFiles), "s", [.command, .option], target: target)
     )
     menu.addItem(.separator())
+    menu.addItem(item("Show Clean File", #selector(AppDelegate.toggleCleanFile), "l", [.command, .option], target: target))
     menu.addItem(item("Show Full File", #selector(AppDelegate.toggleFullFile), "f", [.command, .option], target: target))
     menu.addItem(item("Show Markdown Source", #selector(AppDelegate.toggleMarkdown), "m", [.command, .shift], target: target))
     menu.addItem(.separator())
@@ -146,6 +147,13 @@ enum MainMenu {
     menu.addItem(item("Open in Terminal", #selector(AppDelegate.openTerminal), "`", .control, target: target))
     menu.addItem(item("Show in Finder", #selector(AppDelegate.showFinder), "f", [.command, .shift], target: target))
     menu.addItem(item("Copy Path", #selector(AppDelegate.copyPath), target: target))
+    menu.addItem(.separator())
+    menu.addItem(item("Open in Editor", #selector(AppDelegate.openProjectEditor), "e", [.command, .shift], target: target))
+    let more = item("Open in…", #selector(AppDelegate.chooseEditor), target: target)
+    let submenu = NSMenu(title: "Open in…")
+    submenu.delegate = EditorSubmenu.shared
+    more.submenu = submenu
+    menu.addItem(more)
     return menu
   }
 

@@ -40,6 +40,7 @@ final class GitModel {
   @ObservationIgnored var beforeRewrite: (@MainActor (GitOperation, @escaping @MainActor () -> Void) -> Void)?
   @ObservationIgnored var onFetched: (@MainActor () -> Void)?
   @ObservationIgnored var onOpenWorktree: (@MainActor (String) -> Void)?
+  @ObservationIgnored var onWorktrees: (@MainActor () -> Void)?
   @ObservationIgnored private var repo: Repo?
   @ObservationIgnored private var generation = 0
   @ObservationIgnored private var refreshing = false
@@ -128,6 +129,7 @@ final class GitModel {
       }
       if let list = result.1?.filter({ !$0.isPrunable || $0.isLocked }), list != worktrees {
         worktrees = list
+        onWorktrees?()
       }
       if let list = result.2 {
         if list != branches {
